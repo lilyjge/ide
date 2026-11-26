@@ -16,6 +16,8 @@ import {
   type SourceSnapshot,
   type CodeGraphSnapshot,
 } from "@arch/core";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { resolveAgentModel } from "@arch/pi-adapter";
 import { PiAdapter, contextFor, type AdapterEvent } from "@arch/pi-adapter";
 import { AnalysisWorker } from "./analysis.ts";
 import {
@@ -30,6 +32,7 @@ export class Workspace {
   state?: WorkspaceState;
   store?: SnapshotStore;
   private worker = new AnalysisWorker();
+  private searchSnapshot?: SourceSnapshot;
   private watcher?: FSWatcher;
   private dependencyWatcher?: FSWatcher;
   private adapter: PiAdapter;
@@ -63,6 +66,7 @@ export class Workspace {
     this.adapter = new PiAdapter(
       () => this.require().graph,
       (anchor) => this.source(anchor),
+      (query) => this.search(query),
     );
   }
   require() {
@@ -110,17 +114,28 @@ export class Workspace {
       configs = await discoverConfigs(root);
     if (configPath && !configs.includes(configPath))
       throw new Error("Configuration is not a discovered project");
+    const requested = path
+      .relative(root, await fs.realpath(path.resolve(input)))
+      .replaceAll("\\", "/");
+    if (!configPath && requested) {
+      const scoped = configs.filter((c) => c.startsWith(requested + "/"));
+      if (scoped.length === 1) configPath = scoped[0];
+    }
     if (!configPath && configs.length > 1)
       return { needsProject: true, root, configs };
     if (!configPath && configs.length === 1) configPath = configs[0];
     if (!configPath && !inferred) return { needsInferred: true, root, configs };
-    const workspaceId = digest(root).slice(0, 16);
+    const workspaceId = digest(root + "\0" + (configPath ?? "inferred")).slice(
+      0,
+      16,
+    );
     this.directory = path.join(this.dataDir, workspaceId);
     this.store = new SnapshotStore(this.directory);
     const snapshot = await this.store.capture(root, configPath);
     const graph = await this.worker.analyze(root, snapshot, workspaceId, 1);
     if (generation !== this.generation)
       throw new Error("Workspace open superseded");
+    this.searchSnapshot = snapshot;
     let previous: Partial<WorkspaceState> & {
       layouts?: Record<string, unknown>;
     } = {};
@@ -132,12 +147,23 @@ export class Workspace {
     this.lastComparison = undefined;
     this.queue = [];
     const tasks = previous.tasks ?? [];
-    for (const task of tasks)
+    for (const task of tasks) {
+      if (
+        task.diff &&
+        !Object.keys(task.diff.nodes).length &&
+        !Object.keys(task.diff.edges).length &&
+        !task.diff.files?.length
+      ) {
+        delete task.diff;
+        delete task.reconciliation;
+        task.hasChanges = false;
+      }
       if (task.status === "running") {
         task.status = "failed";
         task.error =
           "Application stopped during task; existing edits were preserved.";
       }
+    }
     this.layouts = previous.layouts ?? {};
     this.events = [];
     this.state = {
@@ -153,7 +179,26 @@ export class Workspace {
       sessions: previous.sessions ?? [],
       sequence: this.sequence,
     };
-    this.watcher = chokidar.watch(root, {
+    const watchScope =
+      configPath && path.dirname(configPath) !== "."
+        ? [
+            path.join(root, path.dirname(configPath)),
+            path.join(root, "packages"),
+            ...[
+              "package.json",
+              "pnpm-lock.yaml",
+              "package-lock.json",
+              "tsconfig.json",
+              ".git/HEAD",
+              ".git/index",
+              ".git/refs/heads",
+            ].map((p) => path.join(root, p)),
+          ]
+        : [root];
+    this.watcher = chokidar.watch(watchScope, {
+      usePolling: Object.keys(graph.nodes).length > 10000,
+      interval: 1500,
+      binaryInterval: 3000,
       ignoreInitial: true,
       ignored: (p) =>
         path
@@ -164,6 +209,7 @@ export class Workspace {
               "node_modules",
               "dist",
               "coverage",
+              "public",
               ".next",
               ".arch-data",
             ].includes(s),
@@ -188,15 +234,16 @@ export class Workspace {
       [".package-lock.json", ".pnpm/lock.yaml"].map((p) =>
         path.join(root, "node_modules", p),
       ),
-      { ignoreInitial: true },
+      { ignoreInitial: true, usePolling: true, interval: 2000 },
     );
+    this.dependencyWatcher.on("error", (e) => this.failRefresh(e));
     this.dependencyWatcher.on(
       "all",
       () => void this.refresh().catch((e) => this.failRefresh(e)),
     );
     await this.persist();
     this.emit("workspace", null);
-    return { state: this.state };
+    return { state: this.publicState()! };
   }
   private failRefresh(error: unknown) {
     if (this.state) {
@@ -230,6 +277,7 @@ export class Workspace {
       if (generation !== this.generation || epoch !== this.analysisEpoch)
         return;
       s.graph = graph;
+      this.searchSnapshot = snapshot;
       if (this.active && this.activeBaseline && !this.finalizing)
         this.active.diff = {
           ...compareGraphs(this.activeBaseline, graph),
@@ -246,6 +294,54 @@ export class Workspace {
     const promise = this.refreshQueue.then(run);
     this.refreshQueue = promise.catch(() => {});
     return promise;
+  }
+  async search(query: string) {
+    const s = this.require();
+    const q = query.trim().toLowerCase().slice(0, 160);
+    if (q.length < 2) return { revision: s.graph.revision, results: [] };
+    const snapshot =
+      this.searchSnapshot ?? (await this.store!.get(s.graph.sourceSnapshotId));
+    const results: {
+      id: string;
+      name: string;
+      path: string;
+      excerpt: string;
+      score: number;
+    }[] = [];
+    const fileIds = new Map(
+      Object.values(s.graph.nodes)
+        .filter((node) => node.kind === "file")
+        .map((node) => [node.sources[0]?.path, node.id]),
+    );
+    for (const [filename, file] of Object.entries(snapshot.files)) {
+      if (!/\.(?:[cm]?[jt]sx?)$/.test(filename)) continue;
+      const content = file.content;
+      const index = content.toLowerCase().indexOf(q);
+      const nameMatch = filename.toLowerCase().includes(q);
+      if (!nameMatch && index < 0) continue;
+      results.push({
+        id: fileIds.get(filename) ?? "",
+        name: path.basename(filename),
+        path: filename,
+        excerpt:
+          index < 0
+            ? "Filename match"
+            : content
+                .slice(
+                  Math.max(0, content.lastIndexOf("\n", index) + 1),
+                  index + 180,
+                )
+                .split("\n")[0]
+                .trim(),
+        score: (nameMatch ? 10 : 0) + (filename.includes("__tests__") ? 0 : 2),
+      });
+    }
+    return {
+      revision: s.graph.revision,
+      results: results
+        .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
+        .slice(0, 40),
+    };
   }
   async source(anchor: SourceAnchor) {
     const file = await this.store!.file(anchor.snapshotId, anchor.path);
@@ -296,6 +392,31 @@ export class Workspace {
     };
     return this.lastComparison;
   }
+  publicState() {
+    if (!this.state) return null;
+    return {
+      ...this.state,
+      tasks: this.state.tasks.map(({ diff, ...task }) => ({
+        ...task,
+        hasChanges:
+          task.hasChanges ??
+          (!!diff &&
+            (Object.keys(diff.nodes).length > 0 || !!diff.files?.length)),
+      })),
+    };
+  }
+  async taskDiff(id: string) {
+    const task = this.require().tasks.find((task) => task.id === id);
+    if (!task) throw new Error("Unknown task");
+    if (task.diff) return task.diff;
+    if (!task.hasChanges) throw new Error("This task did not change code");
+    return JSON.parse(
+      await fs.readFile(
+        path.join(this.directory, "task-diffs", task.id + ".json"),
+        "utf8",
+      ),
+    ) as ReturnType<typeof compareGraphs>;
+  }
   async updatePatch(patch: ArchitecturePatch) {
     const s = this.require();
     if (patch.id === s.patch.id && patch.revision !== s.patch.revision + 1)
@@ -321,7 +442,7 @@ export class Workspace {
     this.apiKey = key;
   }
   async start(input: {
-    mode: "ask" | "implement";
+    mode: "ask" | "implement" | "auto";
     prompt: string;
     selectedIds: string[];
     sourceRange?: SourceAnchor;
@@ -334,6 +455,16 @@ export class Workspace {
   }) {
     const s = this.require();
     if (this.active) throw new Error("Only one task can run at a time");
+    if (!this.testAgent) {
+      const model = await resolveAgentModel(
+        await ModelRuntime.create(),
+        s.root,
+        input.provider,
+        input.model,
+      );
+      input = { ...input, provider: model.provider, model: model.id };
+      if (this.active) throw new Error("Only one task can run at a time");
+    }
     if (
       input.sessionId &&
       !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(input.sessionId)
@@ -343,17 +474,14 @@ export class Workspace {
       throw new Error(
         "The proposal contains stale or missing targets. Update it before implementation.",
       );
-    const comparison = input.includeComparison
-      ? input.comparisonTaskId
-        ? s.tasks.find((t) => t.id === input.comparisonTaskId)?.diff
-        : this.lastComparison
-      : undefined;
     // Reserve execution before the asynchronous baseline capture.
     const task: AgentTask = {
       schemaVersion: 1,
       id: randomUUID(),
       sessionId: input.sessionId ?? randomUUID(),
       mode: input.mode,
+      provider: input.provider,
+      model: input.model,
       prompt: input.prompt,
       status: "running",
       baselineId: "",
@@ -367,6 +495,11 @@ export class Workspace {
     this.shell = false;
     this.journal = [];
     try {
+      const comparison = input.includeComparison
+        ? input.comparisonTaskId
+          ? await this.taskDiff(input.comparisonTaskId)
+          : this.lastComparison
+        : undefined;
       if (input.sourceRange) await this.source(input.sourceRange);
       const baseline = await this.store!.capture(s.root, s.configPath);
       task.baselineId = baseline.id;
@@ -405,7 +538,7 @@ export class Workspace {
     baseline: SourceSnapshot,
     baselineGraph: CodeGraphSnapshot,
     input: {
-      mode: "ask" | "implement";
+      mode: "ask" | "implement" | "auto";
       prompt: string;
       selectedIds: string[];
       sourceRange?: SourceAnchor;
@@ -477,6 +610,7 @@ export class Workspace {
       await this.adapter.run(
         {
           root: s.root,
+          configPath: s.configPath,
           dataDir: this.directory,
           sessionId: task.sessionId,
           mode: input.mode,
@@ -512,18 +646,33 @@ export class Workspace {
         );
         if (finalEpoch === this.analysisEpoch) {
           s.graph = graph;
+          this.searchSnapshot = result;
           s.status = result.status;
         }
-        task.diff = {
-          ...compareGraphs(baselineGraph, graph),
-          files: compareSourceFiles(baseline, result),
-        };
-        task.reconciliation = reconcile(
-          task.patch,
-          baselineGraph,
-          graph,
-          task.diff,
-        );
+        const fileChanges = compareSourceFiles(baseline, result);
+        if (fileChanges.length || baselineGraph.id !== graph.id) {
+          task.diff = {
+            ...compareGraphs(baselineGraph, graph),
+            files: fileChanges,
+          };
+          task.hasChanges =
+            fileChanges.length > 0 ||
+            Object.keys(task.diff.nodes).length > 0 ||
+            Object.keys(task.diff.edges).length > 0;
+          if (task.patch.operations.length)
+            task.reconciliation = reconcile(
+              task.patch,
+              baselineGraph,
+              graph,
+              task.diff,
+            );
+          if (task.hasChanges)
+            await atomicJson(
+              path.join(this.directory, "task-diffs", task.id + ".json"),
+              task.diff,
+            );
+          else task.diff = undefined;
+        }
         task.attribution = [
           ...new Set([
             ...Object.keys(baseline.files),
@@ -671,7 +820,8 @@ export class Workspace {
   private async persist() {
     const s = this.state;
     if (!s) return;
-    const data = structuredClone({ ...s, layouts: this.layouts });
+    const { graph: _graph, ...persistent } = this.publicState()!;
+    const data = structuredClone({ ...persistent, layouts: this.layouts });
     const filename = path.join(this.directory, "workspace.json");
     this.persistence = this.persistence.then(() => atomicJson(filename, data));
     await this.persistence;

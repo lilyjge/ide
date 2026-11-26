@@ -171,7 +171,10 @@ export interface AgentTask {
   schemaVersion: 1;
   id: string;
   sessionId: string;
-  mode: "ask" | "implement";
+  mode: "ask" | "implement" | "auto";
+  hasChanges?: boolean;
+  provider?: string;
+  model?: string;
   prompt: string;
   status: "running" | "completed" | "cancelled" | "failed";
   baselineId: string;
@@ -231,7 +234,7 @@ export interface WorkspaceState {
   status: string;
   error?: string;
   sessions: { id: string; title: string }[];
-  queued?: { id: string; prompt: string; mode: "ask" | "implement" }[];
+  queued?: { id: string; prompt: string; mode: "ask" | "implement" | "auto" }[];
   sequence: number;
 }
 export function hash(text: string): string {
@@ -281,6 +284,8 @@ export function projectGraph(
     kinds?: EdgeKind[];
     limit?: number;
     search?: string;
+    hideExternal?: boolean;
+    hideContext?: boolean;
   } = {},
 ): GraphProjection {
   const focus = graph.nodes[opts.focus ?? ""] ? opts.focus! : graph.rootId,
@@ -302,13 +307,16 @@ export function projectGraph(
         (n) => n.id !== graph.rootId && n.name.toLowerCase().includes(search),
       )
     : candidates;
-  for (const n of all.slice(0, opts.limit ?? 200)) visible.set(n.id, n);
+  for (const n of all
+    .filter((n) => !opts.hideExternal || n.kind !== "external")
+    .slice(0, opts.limit ?? 200))
+    visible.set(n.id, n);
   const representative = (id?: string): string | undefined => {
     if (!id) return;
     return [id, ...ancestors(graph, id)].find((x) => visible.has(x));
   };
   // Preserve immediate surroundings of a focused component as collapsed context nodes.
-  if (focus !== graph.rootId && !search) {
+  if (focus !== graph.rootId && !search && !opts.hideContext) {
     for (const e of Object.values(graph.edges)) {
       if (e.kind === "contains" || !e.to) continue;
       const f = within(graph, e.from, focus),
@@ -321,7 +329,12 @@ export function projectGraph(
         other.parentId !== graph.nodes[focus]?.parentId
       )
         other = graph.nodes[other.parentId];
-      if (other && other.id !== focus && visible.size < (opts.limit ?? 200))
+      if (
+        other &&
+        (!opts.hideExternal || other.kind !== "external") &&
+        other.id !== focus &&
+        visible.size < (opts.limit ?? 200)
+      )
         visible.set(other.id, other);
     }
   }

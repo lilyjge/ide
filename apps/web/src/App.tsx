@@ -73,7 +73,7 @@ export function App() {
     ),
     [edgeKind, setEdgeKind] = useState<EdgeKind>("calls"),
     [prompt, setPrompt] = useState(""),
-    [taskMode, setTaskMode] = useState<"ask" | "implement">("ask"),
+    [taskMode, setTaskMode] = useState<"ask" | "implement" | "auto">("auto"),
     [preview, setPreview] = useState(false),
     [trust, setTrust] = useState(false),
     [beforeRef, setBeforeRef] = useState("HEAD"),
@@ -83,6 +83,7 @@ export function App() {
       { provider: string; id: string; name: string }[]
     >([]),
     [model, setModel] = useState(""),
+    [defaultModel, setDefaultModel] = useState(""),
     [session, setSession] = useState(""),
     [settings, setSettings] = useState(false),
     [provider, setProvider] = useState("anthropic"),
@@ -91,6 +92,30 @@ export function App() {
     [stream, setStream] = useState(""),
     [renameValue, setRenameValue] = useState<string | null>(null),
     [annotation, setAnnotation] = useState<string | null>(null);
+  const [searchResults, setSearchResults] = useState<
+    { id: string; name: string; path: string; excerpt: string }[]
+  >([]);
+  useEffect(() => {
+    if (!workspace || view.search.trim().length < 2) {
+      setSearchResults([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void api<{ results: typeof searchResults }>(
+        "search?q=" + encodeURIComponent(view.search),
+      )
+        .then((r) => {
+          if (!cancelled) setSearchResults(r.results);
+        })
+        .catch(() => {});
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [view.search, workspace?.graph.revision]);
+  const [reviewTaskId, setReviewTaskId] = useState<string | undefined>();
   const [selectedFile, setSelectedFile] = useState<FileChange | undefined>();
   useEffect(() => setSelectedFile(undefined), [selected.join("|"), mode]);
   const navigationWorkspace = useRef("");
@@ -105,7 +130,9 @@ export function App() {
         );
         if (saved)
           set({
-            focus: workspace.graph.nodes[saved.focus] ? saved.focus : undefined,
+            focus: workspace.graph.nodes[saved.focus]
+              ? saved.focus
+              : projectFocus(workspace),
             expanded: saved.expanded.filter(
               (id: string) => workspace.graph.nodes[id],
             ),
@@ -158,8 +185,18 @@ export function App() {
         setTestAgent(b.testAgent);
         await reload();
         setTokenReady(true);
-        void api<{ models: typeof models }>("models")
-          .then((r) => setModels(r.models))
+        void api<{
+          models: typeof models;
+          configured?: { provider: string; id: string };
+        }>("models")
+          .then((r) => {
+            setModels(r.models);
+            setDefaultModel(
+              r.configured
+                ? r.configured.provider + " / " + r.configured.id
+                : "Choose a model",
+            );
+          })
           .catch(() => {});
       })
       .catch((e) => setError(e.message));
@@ -277,7 +314,7 @@ export function App() {
       if (r.state) {
         set({
           workspace: r.state,
-          focus: undefined,
+          focus: projectFocus(r.state),
           expanded: [],
           selected: [],
           diff: undefined,
@@ -325,19 +362,20 @@ export function App() {
         includeComparison: mode === "diff",
         comparisonTaskId:
           mode === "diff"
-            ? workspace?.tasks.find(
+            ? (reviewTaskId ??
+              workspace?.tasks.find(
                 (t) =>
                   t.diff?.before.sourceSnapshotId ===
                     diff?.before.sourceSnapshotId &&
                   t.diff?.after.sourceSnapshotId ===
                     diff?.after.sourceSnapshotId,
-              )?.id
+              )?.id)
             : undefined,
-        mode: taskMode,
+        mode: "auto",
         prompt: prompt || "Implement the proposed architectural changes.",
         selectedIds: selected,
         sourceRange: view.sourceRange,
-        shellTrusted: taskMode === "implement" && trust,
+        shellTrusted: trust,
         sessionId: session || undefined,
         provider: p || undefined,
         model: m || undefined,
@@ -354,6 +392,7 @@ export function App() {
         before: beforeRef,
         after: afterRef,
       });
+      setReviewTaskId(undefined);
       set({ diff: result, mode: "diff" });
       setCompareDialog(false);
     });
@@ -377,23 +416,24 @@ export function App() {
         : `Update ${node?.name ?? "this relationship"}: `,
     );
   };
-  const endpointOptions = graph
-    ? [
-        ...Object.values(graph.nodes).map((n) => ({
-          id: n.id,
-          label: n.name + " · " + n.kind,
-        })),
-        ...(workspace?.patch.operations ?? [])
-          .filter(
-            (op): op is Extract<PatchOperation, { type: "addNode" }> =>
-              op.type === "addNode",
-          )
-          .map((op) => ({
-            id: op.nodeId,
-            label: op.name + " · " + op.kind + " · proposed",
+  const endpointOptions =
+    graph && (edgeDraft || newNode)
+      ? [
+          ...Object.values(graph.nodes).map((n) => ({
+            id: n.id,
+            label: n.name + " · " + n.kind,
           })),
-      ]
-    : [];
+          ...(workspace?.patch.operations ?? [])
+            .filter(
+              (op): op is Extract<PatchOperation, { type: "addNode" }> =>
+                op.type === "addNode",
+            )
+            .map((op) => ({
+              id: op.nodeId,
+              label: op.name + " · " + op.kind + " · proposed",
+            })),
+        ]
+      : [];
   const breadcrumbs = graph
     ? [
         graph.rootId,
@@ -552,7 +592,7 @@ export function App() {
               ))}
             </div>
             <div className="mode-switch">
-              {(["actual", "proposals", "diff"] as const).map((m) => (
+              {(["actual", "diff"] as const).map((m) => (
                 <button
                   key={m}
                   className={mode === m ? "active" : ""}
@@ -562,14 +602,18 @@ export function App() {
                       : set({ mode: m })
                   }
                 >
-                  {m === "actual"
-                    ? "Architecture"
-                    : m === "proposals"
-                      ? `Proposals${workspace.patch.operations.length ? " · " + workspace.patch.operations.length : ""}`
-                      : "Review changes"}
+                  {m === "actual" ? "Code map" : "Review changes"}
                 </button>
               ))}
             </div>
+            <button
+              className="small-button"
+              onClick={() =>
+                set({ mode: mode === "proposals" ? "actual" : "proposals" })
+              }
+            >
+              Change plan · optional
+            </button>
             <button
               className="small-button"
               onClick={() => void safely(() => api("refresh", {}))}
@@ -586,11 +630,44 @@ export function App() {
                 <span>⌕</span>
                 <input
                   aria-label="Search components"
-                  placeholder="Find a component…"
+                  placeholder="Search names, paths or code…"
                   value={view.search}
                   onChange={(e) => set({ search: e.target.value })}
                 />
               </div>
+              {view.search.length >= 2 && (
+                <div className="code-search-results">
+                  <div className="sidebar-section-label">
+                    SOURCE MATCHES · {searchResults.length}
+                  </div>
+                  {searchResults.map((result) => (
+                    <button
+                      key={result.path}
+                      disabled={!result.id}
+                      onClick={() => {
+                        const target = graph!.nodes[result.id];
+                        set({
+                          selected: [result.id],
+                          focus: target?.parentId,
+                          expanded: [],
+                          search: "",
+                          panel: "inspect",
+                          sourceOpen: true,
+                        });
+                      }}
+                    >
+                      <strong>{result.name}</strong>
+                      <small>{result.path}</small>
+                      <span>{result.excerpt}</span>
+                    </button>
+                  ))}
+                  {!searchResults.length && (
+                    <p className="muted">
+                      No source matches. You can also ask Pi to trace a feature.
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="sidebar-section-label">
                 {mode === "diff" ? "CHANGED COMPONENTS" : "COMPONENTS"}
               </div>
@@ -599,7 +676,15 @@ export function App() {
                   ? Object.keys(diff.nodes)
                       .map((id) => graph!.nodes[id])
                       .filter(Boolean)
-                  : children(graph!, focus ?? graph!.rootId)
+                  : view.search
+                    ? Object.values(graph!.nodes)
+                        .filter((n) =>
+                          n.name
+                            .toLowerCase()
+                            .includes(view.search.toLowerCase()),
+                        )
+                        .slice(0, 40)
+                    : children(graph!, focus ?? graph!.rootId)
                 ).map((n) => (
                   <button
                     key={n.id}
@@ -645,6 +730,16 @@ export function App() {
               )}
               <div className="sidebar-section-label">RELATIONSHIPS</div>
               <div className="relationship-filters">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={view.showDependencies}
+                    onChange={(e) =>
+                      set({ showDependencies: e.target.checked })
+                    }
+                  />
+                  Show surrounding dependencies
+                </label>
                 {edgeOptions.map((kind) => (
                   <label key={kind}>
                     <input
@@ -683,6 +778,18 @@ export function App() {
               </div>
             </aside>
             <main className="main-workspace">
+              <div className="workflow-guide">
+                <div>
+                  <strong>Your code, connected</strong>
+                  <span>
+                    Ask Pi about a feature or describe a change. Select code on
+                    the map when you want to give it specific context.
+                  </span>
+                </div>
+                <button onClick={() => set({ panel: "agent" })}>
+                  Open Pi ↗
+                </button>
+              </div>
               <Canvas
                 onAddEdge={(c: Connection) => {
                   if (c.source && c.target)
@@ -691,24 +798,31 @@ export function App() {
                 onInspectEdge={inspectEdge}
               />
               <div className="canvas-bottom-bar">
-                <button
-                  onClick={() => {
-                    setNewNode(true);
-                    setNewName("");
-                    setIntendedFile("");
-                  }}
-                >
-                  + Propose component
-                </button>
-                <button
-                  onClick={() => {
-                    set({ mode: "proposals" });
-                    setEdgeDraft({ from: node?.id ?? "", to: "" });
-                  }}
-                >
-                  + Propose relationship
-                </button>
-                <span>Double-click to enter · Shift-click to select</span>
+                {mode === "proposals" && (
+                  <>
+                    <button
+                      onClick={() => {
+                        setNewNode(true);
+                        setNewName("");
+                        setIntendedFile("");
+                      }}
+                    >
+                      + Propose component
+                    </button>
+                    <button
+                      onClick={() => {
+                        set({ mode: "proposals" });
+                        setEdgeDraft({ from: node?.id ?? "", to: "" });
+                      }}
+                    >
+                      + Propose relationship
+                    </button>
+                  </>
+                )}
+                <span>
+                  Click for details · Expand to see inside · Double-click to
+                  enter
+                </span>
                 {mode === "diff" && (
                   <button onClick={() => setCompareDialog(true)}>
                     Compare Git states ↗
@@ -718,7 +832,7 @@ export function App() {
               {mode === "proposals" && (
                 <section className="proposal-drawer">
                   <div className="drawer-heading">
-                    <span>◈ ARCHITECTURAL INTENT</span>
+                    <span>YOUR CHANGE PLAN · NOT IMPLEMENTED YET</span>
                     <button
                       disabled={!workspace.patch.operations.length || !!running}
                       onClick={() => {
@@ -852,19 +966,28 @@ export function App() {
                 </section>
               ) : null}
             </main>
-            <aside className="right-sidebar">
+            <aside
+              className={"right-sidebar" + (view.rightOpen ? "" : " is-hidden")}
+            >
               <div className="panel-tabs">
+                <button
+                  className="close-side-panel"
+                  aria-label="Hide side panel"
+                  onClick={() => set({ rightOpen: false })}
+                >
+                  ×
+                </button>
                 <button
                   className={panel === "inspect" ? "active" : ""}
                   onClick={() => set({ panel: "inspect" })}
                 >
-                  Inspector
+                  Code details
                 </button>
                 <button
                   className={panel === "agent" ? "active" : ""}
                   onClick={() => set({ panel: "agent" })}
                 >
-                  ✧ Pi agent {running && <span className="pulse" />}
+                  Pi {running && <span className="pulse" />}
                 </button>
               </div>
               {panel === "inspect" ? (
@@ -888,11 +1011,12 @@ export function App() {
                         <pre className="signature">{node.signature}</pre>
                       )}
                       <div className="inspector-actions">
-                        <button onClick={() => requestAbout("ask")}>
-                          ✧ Ask Pi
-                        </button>
-                        <button onClick={() => requestAbout("implement")}>
-                          Request change ↗
+                        <button
+                          onClick={() => {
+                            set({ panel: "agent" });
+                          }}
+                        >
+                          Discuss this code with Pi ↗
                         </button>
                       </div>
                       <div className="detail-divider" />
@@ -1067,11 +1191,21 @@ export function App() {
                   ) : (
                     <div className="empty-inspector">
                       <span>◇</span>
-                      <h3>Understand a component</h3>
+                      <h3>Start with a question or a component</h3>
                       <p>
-                        Select a node or connection to inspect its source and
-                        relationships.
+                        Click a component on the map to read its code and see
+                        its dependencies. Or ask Pi about any feature in the
+                        project.
                       </p>
+                      <button
+                        className="primary"
+                        onClick={() => {
+                          setTaskMode("auto");
+                          set({ panel: "agent" });
+                        }}
+                      >
+                        Ask about this codebase →
+                      </button>
                       <small>
                         Every implemented relationship comes from source
                         analysis.
@@ -1104,11 +1238,30 @@ export function App() {
                     <span className="agent-avatar">✧</span>
                     <div>
                       <strong>Pi</strong>
-                      <small>Architecture-aware coding agent</small>
+                      <small>Ask questions or request source changes</small>
                     </div>
                     <span className="agent-online">●</span>
                   </div>
                   <div className="conversation">
+                    <p className="agent-help">
+                      Ask Pi to find and explain a feature using search and
+                      source tools. Select components to attach context, or ask
+                      about the whole project. Pi reads code for questions and
+                      edits it when you request a change.
+                    </p>
+                    {!workspace.tasks.length && (
+                      <button
+                        className="question-starter"
+                        onClick={() => {
+                          setTaskMode("auto");
+                          setPrompt(
+                            "Give me a brief tour of this project. Identify its main entry points and how requests flow through it. Read the source and cite file paths.",
+                          );
+                        }}
+                      >
+                        Give me a tour of this project ↗
+                      </button>
+                    )}
                     <select
                       aria-label="Agent session"
                       value={session}
@@ -1128,14 +1281,28 @@ export function App() {
                           <div className="human-message">
                             {t.prompt}
                             <small>
-                              {t.mode === "ask" ? "Question" : "Implementation"}{" "}
-                              · {t.status}
+                              {t.mode === "ask" ? "Question" : "Pi task"} ·{" "}
+                              {t.status}
+                              {t.provider && ` · ${t.provider} / ${t.model}`}
                             </small>
                           </div>
                           <div className="agent-message">
-                            {t.status === "running"
-                              ? stream || "Thinking…"
-                              : t.response || t.error || "No response."}
+                            {renderAnswer(
+                              t.status === "running"
+                                ? stream || "Thinking…"
+                                : t.response || t.error || "No response.",
+                              workspace.graph,
+                              (id) => {
+                                const target = workspace.graph.nodes[id];
+                                set({
+                                  selected: [id],
+                                  focus: target.parentId,
+                                  expanded: [],
+                                  search: "",
+                                  sourceOpen: true,
+                                });
+                              },
+                            )}
                           </div>
                           {t.activities.map((a) => (
                             <div className="tool-activity" key={a.id}>
@@ -1150,72 +1317,83 @@ export function App() {
                             </div>
                           ))}
                           {t.error && <p className="task-error">{t.error}</p>}
-                          {t.diff && t.mode === "implement" && (
+                          {(t.hasChanges || t.diff) && t.mode !== "ask" && (
                             <button
                               className="review-button"
                               onClick={() =>
-                                set({ diff: t.diff, mode: "diff" })
+                                void safely(async () => {
+                                  const comparison =
+                                    t.diff ??
+                                    (await api<GraphDiff>(
+                                      `tasks/${t.id}/diff`,
+                                    ));
+                                  setReviewTaskId(t.id);
+                                  set({ diff: comparison, mode: "diff" });
+                                })
                               }
                             >
                               Review task changes ↗
                             </button>
                           )}
-                          {t.reconciliation && t.mode === "implement" && (
-                            <div className="reconciliation">
-                              {t.reconciliation.results.map((r) => (
-                                <div key={r.operationId}>
-                                  <span
-                                    className={
-                                      r.status === "present" ||
-                                      r.status === "already-satisfied"
-                                        ? "resolved"
-                                        : "uncertain"
+                          {t.reconciliation &&
+                            t.mode !== "ask" &&
+                            t.patch.operations.length > 0 && (
+                              <div className="reconciliation">
+                                {t.reconciliation.results.map((r) => (
+                                  <div key={r.operationId}>
+                                    <span
+                                      className={
+                                        r.status === "present" ||
+                                        r.status === "already-satisfied"
+                                          ? "resolved"
+                                          : "uncertain"
+                                      }
+                                    >
+                                      {r.status === "present" ? "✓" : "◌"}
+                                    </span>
+                                    <span>
+                                      {r.status}
+                                      <small>{r.message}</small>
+                                    </span>
+                                  </div>
+                                ))}
+                                <small>
+                                  Structural checks do not verify functional
+                                  correctness.
+                                </small>
+                                {t.attribution?.some(
+                                  (a) => a.classification !== "controlled",
+                                ) && (
+                                  <p>
+                                    Some changes have uncertain attribution.
+                                    Inspect the task diff.
+                                  </p>
+                                )}
+                                {!t.reviewed && t.status !== "running" && (
+                                  <button
+                                    onClick={() =>
+                                      void safely(() =>
+                                        api(`tasks/${t.id}/review`, {}),
+                                      )
                                     }
                                   >
-                                    {r.status === "present" ? "✓" : "◌"}
-                                  </span>
-                                  <span>
-                                    {r.status}
-                                    <small>{r.message}</small>
-                                  </span>
-                                </div>
-                              ))}
-                              <small>
-                                Structural checks do not verify functional
-                                correctness.
-                              </small>
-                              {t.attribution?.some(
-                                (a) => a.classification !== "controlled",
-                              ) && (
-                                <p>
-                                  Some changes have uncertain attribution.
-                                  Inspect the task diff.
-                                </p>
-                              )}
-                              {!t.reviewed && t.status !== "running" && (
-                                <button
-                                  onClick={() =>
-                                    void safely(() =>
-                                      api(`tasks/${t.id}/review`, {}),
-                                    )
-                                  }
-                                >
-                                  Mark reviewed
-                                </button>
-                              )}
-                              {t.reviewed && (
-                                <span className="resolved">✓ Reviewed</span>
-                              )}
-                            </div>
-                          )}
+                                    Mark reviewed
+                                  </button>
+                                )}
+                                {t.reviewed && (
+                                  <span className="resolved">✓ Reviewed</span>
+                                )}
+                              </div>
+                            )}
                         </article>
                       ))}
                     {!workspace.tasks.length && (
                       <div className="agent-empty">
-                        <h3>Work at the right level.</h3>
+                        <h3>What would you like to do?</h3>
                         <p>
-                          Select a component to ask about its design, or stage a
-                          proposal and ask Pi to implement it.
+                          Ask about a feature, investigate a bug, or describe a
+                          change. Pi finds the relevant code. Selecting
+                          components is optional.
                         </p>
                         <button
                           onClick={() =>
@@ -1238,8 +1416,7 @@ export function App() {
                     className="composer"
                     onSubmit={(e) => {
                       e.preventDefault();
-                      if (taskMode === "implement") setPreview(true);
-                      else void start();
+                      void start();
                     }}
                   >
                     {selected.length > 0 && (
@@ -1278,19 +1455,17 @@ export function App() {
                       aria-label="Message Pi"
                       value={prompt}
                       onChange={(e) => setPrompt(e.target.value)}
-                      placeholder="Ask about this architecture, or describe a change…"
+                      placeholder="Ask a question or describe a change…"
                     />
                     <div className="composer-options">
-                      <select
-                        aria-label="Agent mode"
-                        value={taskMode}
-                        onChange={(e) =>
-                          setTaskMode(e.target.value as "ask" | "implement")
-                        }
-                      >
-                        <option value="ask">Ask · read only</option>
-                        <option value="implement">Implement</option>
-                      </select>
+                      <label className="shell-trust">
+                        <input
+                          type="checkbox"
+                          checked={trust}
+                          onChange={(e) => setTrust(e.target.checked)}
+                        />
+                        Allow shell for this task
+                      </label>
                       <div className="spacer" />
                       {running && (
                         <button
@@ -1315,7 +1490,7 @@ export function App() {
                           disabled={busy || !prompt.trim()}
                           type="submit"
                         >
-                          ↑
+                          Send →
                         </button>
                       )}
                     </div>
@@ -1325,7 +1500,9 @@ export function App() {
                       value={model}
                       onChange={(e) => setModel(e.target.value)}
                     >
-                      <option value="">Pi configured default</option>
+                      <option value="">
+                        {defaultModel || "Choose a model"}
+                      </option>
                       {models.map((m) => (
                         <option
                           key={m.provider + "::" + m.id}
@@ -1411,8 +1588,9 @@ export function App() {
                 />
               </label>
               <p className="muted">
-                One TypeScript project per workspace. Source files remain
-                ordinary files in your repository.
+                Open an app folder directly, or choose an app after opening a
+                monorepo. Code analysis excludes unrelated apps and large
+                assets.
               </p>
               <button className="primary" disabled={busy || !root}>
                 {busy ? "Analyzing…" : "Open repository →"}
@@ -1842,4 +2020,49 @@ function operationLabel(
     case "annotate":
       return `Instructions for ${name(op.target.id)}: ${op.instructions}`;
   }
+}
+
+function renderAnswer(
+  text: string,
+  graph: WorkspaceState["graph"],
+  onSelect: (id: string) => void,
+) {
+  const files = new Map(
+    Object.values(graph.nodes)
+      .filter((node) => node.kind === "file")
+      .map((node) => [node.sources[0]?.path, node.id]),
+  );
+  return text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g).map((part, index) => {
+    if (part.startsWith("**"))
+      return <strong key={index}>{part.slice(2, -2)}</strong>;
+    if (!part.startsWith("`")) return part;
+    const label = part.slice(1, -1);
+    const filename = label
+      .replace(/:\d+(?::\d+)?(?:-\d+)?$/, "")
+      .replace(/^\.\//, "");
+    const matches = [...files].filter(([p]) => p?.endsWith("/" + filename));
+    const id =
+      files.get(filename) ?? (matches.length === 1 ? matches[0][1] : undefined);
+    return id ? (
+      <button
+        className="answer-source"
+        key={index}
+        onClick={() => onSelect(id)}
+        title="Show this file on the map and open its source"
+      >
+        {label} ↗
+      </button>
+    ) : (
+      <code key={index}>{label}</code>
+    );
+  });
+}
+
+function projectFocus(state: WorkspaceState) {
+  if (!state.configPath?.includes("/")) return undefined;
+  const parts = state.configPath.split("/");
+  parts.pop();
+  return Object.values(state.graph.nodes).find(
+    (node) => node.kind === "module" && node.name === parts.at(-1),
+  )?.id;
 }

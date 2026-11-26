@@ -24,6 +24,7 @@ import {
 } from "@arch/core";
 import { safePath } from "@arch/core/paths";
 import { GuardedWorkspaceFiles } from "./filesystem.ts";
+import { resolveAgentModel } from "./settings.ts";
 import type { AgentRunRequest } from "./index.ts";
 const send = (event: unknown) => process.send?.(event);
 let session: AgentSession | undefined,
@@ -62,8 +63,10 @@ process.on(
   },
 );
 async function run(r: AgentRunRequest) {
-  const guarded = new GuardedWorkspaceFiles(r.root, (record) =>
-    send({ type: "mutation", ...record }),
+  const guarded = new GuardedWorkspaceFiles(
+    r.root,
+    (record) => send({ type: "mutation", ...record }),
+    r.configPath,
   );
   const read = (p: string) => guarded.readFile(p),
     write = (p: string, content: string) => guarded.writeFile(p, content);
@@ -72,7 +75,10 @@ async function run(r: AgentRunRequest) {
       setTimeout(resolve, r.prompt.includes("[test:slow]") ? 1000 : 120),
     );
     if (cancelled) return;
-    if (r.mode === "ask") {
+    const implementation =
+      r.mode === "implement" ||
+      (r.mode === "auto" && r.patch.operations.length > 0);
+    if (!implementation) {
       const graph = await liveGraph(r.graph);
       const anchor = (
         graph.nodes[r.context.selectedIds[0]] ??
@@ -80,7 +86,7 @@ async function run(r: AgentRunRequest) {
       )?.sources[0];
       if (anchor) await snapshotSource(anchor);
     }
-    if (r.mode === "implement") {
+    if (implementation) {
       const service = "src/services/retrieval-service.ts";
       const existing = (await read(service)).toString("utf8");
       const cache =
@@ -102,19 +108,16 @@ async function run(r: AgentRunRequest) {
     }
     send({
       type: "text",
-      delta:
-        r.mode === "implement"
-          ? "Implemented a query cache with invalidation. Review the code-derived graph and source diff."
-          : "The selected component is grounded in TypeScript declarations. Its inspector shows source locations and statically resolved relationships.",
+      delta: implementation
+        ? "Implemented a query cache with invalidation. Review the code-derived graph and source diff."
+        : "The selected component is grounded in TypeScript declarations. Its inspector shows source locations and statically resolved relationships.",
     });
     return;
   }
   const runtime = await ModelRuntime.create();
   if (r.apiKey && r.provider)
     await runtime.setRuntimeApiKey(r.provider, r.apiKey);
-  const model =
-    r.provider && r.model ? runtime.getModel(r.provider, r.model) : undefined;
-  if (r.model && !model) throw new Error("Configured model not found");
+  const model = await resolveAgentModel(runtime, r.root, r.provider, r.model);
   const readTool = createReadToolDefinition(r.root, {
     operations: {
       readFile: read,
@@ -167,11 +170,11 @@ async function run(r: AgentRunRequest) {
       return result;
     },
   };
-  const toolNames = ["workspace_read", "architecture"];
+  const toolNames = ["workspace_read", "workspace_search", "architecture"];
   const tools: ToolDefinition<any, any>[] = [
     scopedRead as unknown as ToolDefinition,
   ];
-  if (r.mode === "implement") {
+  if (r.mode !== "ask") {
     toolNames.push("workspace_edit", "workspace_write");
     tools.push(
       { ...editTool, name: "workspace_edit" } as unknown as ToolDefinition,
@@ -311,6 +314,24 @@ async function run(r: AgentRunRequest) {
       },
     }),
   );
+  tools.push(
+    defineTool({
+      name: "workspace_search",
+      label: "Search source",
+      description:
+        "Search source file paths and literal source text across the selected project. Use this to discover a feature from its UI label, then read the returned paths. Case insensitive. Returns snapshot revision and bounded matches.",
+      parameters: Type.Object({ query: Type.String() }),
+      execute: async (_id, args) => ({
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify(await searchSource(args.query)),
+          },
+        ],
+        details: {},
+      }),
+    }),
+  );
   const agents: string[] = [];
   let dir = r.root;
   while (true) {
@@ -336,7 +357,7 @@ async function run(r: AgentRunRequest) {
     getThemes: () => ({ themes: [], diagnostics: [] }),
     getAgentsFiles: () => ({ agentsFiles: [] }),
     getSystemPrompt: () =>
-      `You are Pi, the coding agent in an architecture-native IDE. Use architecture to inspect supported symbols and workspace_read to read source before any write. The code-derived graph is authoritative; proposals express unimplemented intent. Preserve existing unrelated work. Never stash, reset, clean, checkout, commit, or roll back. Do not access outside the authorized workspace. ${r.mode === "ask" ? "Answer questions; do not modify files." : "Implement the requested change in ordinary TypeScript. Shell trust covers this task only. Re-read externally changed files. Run relevant tests."}\n${agents.join("\n").slice(0, 24000)}`,
+      `You are Pi, the coding agent in an architecture-native IDE. Use workspace_search to find features by text or file path, architecture to inspect symbols, and workspace_read to read source. Trace UI labels to their implementation through imports. Cite repository-relative file paths in explanations. Read source before any write. The code-derived graph is authoritative; proposals express unimplemented intent. Preserve existing unrelated work. Never stash, reset, clean, checkout, commit, or roll back. Do not access outside the authorized workspace. ${r.mode === "ask" ? "Answer questions; do not modify files." : "Follow the user intent: for questions, investigate and explain without changing files; only edit source when the user requests a change. You decide which tools to use; no user-selected interaction mode is required. Shell trust covers this task only. Re-read externally changed files. Run relevant tests when editing."}\n${agents.join("\n").slice(0, 24000)}`,
     getSystemPromptSource: () => undefined,
     getAppendSystemPrompt: () => [],
     getAppendSystemPromptSources: () => [],
@@ -360,7 +381,8 @@ async function run(r: AgentRunRequest) {
     tools: toolNames,
     customTools: tools,
     settingsManager: SettingsManager.inMemory({
-      ...SettingsManager.create(r.root).getSettings(),
+      defaultProvider: model.provider,
+      defaultModel: model.id,
       retry: { enabled: true, maxRetries: 2 },
     }),
     sessionManager: manager,
@@ -418,7 +440,7 @@ async function run(r: AgentRunRequest) {
   });
   if (cancelled) return;
   await session.prompt(
-    `${r.prompt}\n\nStructured architecture context (revision ${r.context.graphRevision}):\n${r.context.summary}${r.context.truncated ? "\n[context truncated; query architecture for more]" : ""}\n\nFrozen proposal:\n${JSON.stringify(r.patch)}`,
+    `${r.prompt}\n\nSelected project configuration: ${r.configPath ?? "inferred"}. Repository paths are relative to ${r.root}.\n\nStructured architecture context (revision ${r.context.graphRevision}):\n${r.context.summary}${r.context.truncated ? "\n[context truncated; query architecture for more]" : ""}\n\nFrozen proposal:\n${JSON.stringify(r.patch)}`,
   );
   if (session.sessionFile)
     await fs.writeFile(sessionFile + ".path", session.sessionFile, {
@@ -470,5 +492,30 @@ function snapshotSource(anchor: SourceAnchor): Promise<string> {
     }, 3000);
     process.on("message", listener);
     send({ type: "source-query", queryId: id, anchor });
+  });
+}
+
+function searchSource(query: string): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const queryId = crypto.randomUUID();
+    const listener = (message: {
+      type: string;
+      queryId: string;
+      result?: unknown;
+      error?: string;
+    }) => {
+      if (message.type !== "search-response" || message.queryId !== queryId)
+        return;
+      clearTimeout(timer);
+      process.off("message", listener);
+      if (message.error) reject(new Error(message.error));
+      else resolve(message.result);
+    };
+    const timer = setTimeout(() => {
+      process.off("message", listener);
+      reject(new Error("Source search timed out"));
+    }, 10000);
+    process.on("message", listener);
+    send({ type: "search-query", queryId, query });
   });
 }

@@ -35,3 +35,38 @@ export async function safePath(
   }
   return target;
 }
+
+export function snapshotIncludes(filename: string, configPath?: string) {
+  if (
+    filename
+      .split("/")
+      .some((part) =>
+        [
+          ".git",
+          "node_modules",
+          "dist",
+          "build",
+          "coverage",
+          ".next",
+          ".arch-data",
+        ].includes(part),
+      )
+  )
+    return false;
+  const scope = configPath ? path.posix.dirname(configPath) : ".";
+  if (
+    scope !== "." &&
+    !filename.startsWith(scope + "/") &&
+    filename.includes("/")
+  ) {
+    if (!filename.startsWith("packages/"))
+      return /(^|\/)(?:tsconfig[^/]*\.json|package\.json)$/.test(filename);
+    return (
+      /\.(?:[cm]?tsx?|[cm]?jsx?)$/.test(filename) ||
+      /(^|\/)(?:[^/]*config[^/]*\.json|package\.json)$/.test(filename)
+    );
+  }
+  return !/\.(?:svg|png|jpe?g|gif|webp|ico|pdf|zip|gz|mp[34]|mov|woff2?|ttf|map|tsbuildinfo)$/i.test(
+    filename,
+  );
+}

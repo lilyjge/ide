@@ -1,6 +1,6 @@
 # Stratum
 
-An architecture-native IDE for local TypeScript repositories. Explore code-derived components, stage architectural intent, ask Pi to implement it, and review architecture and source changes against an immutable task baseline.
+An architecture-native IDE for local TypeScript repositories. Talk to Pi about your code while navigating a source-derived map. Questions and change requests use the same conversation; selecting components and sketching a change plan are optional.
 
 ## Run
 
@@ -24,13 +24,12 @@ npm start
 
 ## Workflow
 
-1. Expand a directory, file, class, or function to expose its children. Double-click a component to enter it; use breadcrumbs to return. Wheel zoom changes magnification without expanding the graph.
-2. Select a component or relationship. The inspector shows provenance, signatures, children, and statically resolved relationships. Open the read-only source viewer; select code to include a particular range in a Pi question.
-3. Choose **Propose component** and select its parent and optional intended file. Drag between connection handles or use **Propose relationship** to select explicit endpoints and a relationship type. Existing components support staged renames, removals, and instructions; relationships support staged removal and instructions.
-4. Add behavioral instructions and choose **Implement proposal**. The task preview shows existing working-tree changes. Optional shell trust applies to that task only; scoped file tools work without shell trust.
-5. Continue inspecting while Pi works. Tool activity and source-driven graph updates are streamed. Follow-ups can be queued, and each later task captures a new baseline. **Stop** cancels execution and queued work while preserving existing edits.
-6. Choose **Review task changes** for its graph and source diff. Changed files outside the selected TypeScript project also appear in the review. Structural reconciliation identifies present, already-satisfied, missing, or uncertain intent; it does not verify behavior.
-7. **Mark reviewed** records review and archives unchanged, satisfied proposal operations. It does not commit, reset, or roll back files. Git comparisons accept exact branch/commit endpoints and `WORKTREE`, including staged, unstaged, and nonignored untracked files.
+1. Open an app directory directly, or open a monorepo and choose its TypeScript configuration. The selected app is the initial map scope. Dependencies stay hidden until **Show surrounding dependencies** is enabled.
+2. Type a question or change request into Pi and press **Send**. Pi searches paths and source text, reads files, and chooses its tools. No Ask/Implement mode selection is required. The selected provider/model is explicit; an unavailable configured model produces an error rather than a provider fallback.
+3. Optionally click components for **Code details**, expand them, or double-click to enter. Read-only source and selected ranges can be attached as context. Cited source paths in Pi responses open their file and map location.
+4. **Change plan · optional** lets you sketch components, typed relationships, renames, removals, and instructions before implementation. It expresses intent; only source changes alter the actual map.
+5. Shell execution requires **Allow shell for this task**. Controlled file edits work without shell. You can keep navigating, queue follow-ups, or stop a run while preserving existing edits.
+6. Tasks that change code offer **Review task changes**. Large task diffs load on demand. Unchanged questions do not create empty source/architecture reviews. Marking a result reviewed does not commit, reset, or roll back files.
 
 A sample task: add `CacheService` under the services module with `src/services/cache-service.ts` as its intended file; connect `RetrievalService` to it with **calls**; request caching by normalized query, invalidation, and preservation of existing retrieval behavior.
 
@@ -46,7 +45,7 @@ npm run demo -- /tmp/my-retrieval-demo
 
 The adapter uses `@earendil-works/pi-coding-agent` **1.6.1** directly. Existing Pi credentials and configured model settings are reused. Select a model in the agent panel, or use the configured default. The settings dialog accepts a provider ID and runtime API key; select a model from that provider. Runtime keys remain in server/agent-process memory and are cleared when the server stops.
 
-Questions expose architecture queries and workspace-scoped reads. Implementation tasks additionally expose guarded file editing/writing and, when trusted, Pi's shell tool. Repository instruction files are read as context, including applicable nested `AGENTS.md` files. Repository extensions, skills, and executable plugins are not automatically loaded.
+The default conversation exposes search, architecture queries, scoped reads, and guarded file editing/writing. Pi is instructed to investigate questions without editing and to change source only when requested. The explicit read-only API mode remains available. Shell tools are available only with task-level trust. Repository instruction files are read as context, including applicable nested `AGENTS.md` files. Repository extensions, skills, and executable plugins are not automatically loaded.
 
 For a paid, real-provider end-to-end smoke run, explicitly opt in using your configured Pi provider:
 
@@ -106,6 +105,7 @@ Warm refresh remains above the target. The generated scale fixture deliberately 
 - One selected TypeScript project; no recursive monorepo/project-reference analysis. The analyzer is intentionally pinned to the pre-native TypeScript API. Newer unsupported syntax or missing dependencies produces diagnostics and partial analysis.
 - Relationships represent source analysis, not complete runtime dispatch, dependency injection, data flow, or functional correctness. Missing facts during incomplete analysis are unknown, not confirmed removals.
 - Historical resolution may use currently installed dependency declarations. Metadata differences are disclosed; historical dependencies are not automatically installed or executed.
-- Snapshots include supported workspace files, exclude dependencies/generated directories, reject escaping symlinks, and enforce limits of 20 MiB per file and 200 MiB per snapshot. Binary changes are recorded but not displayed as source text. Application snapshots and sessions currently require manual retention management.
+- Snapshots capture the selected app, shared workspace source, and configuration metadata. Unrelated apps, common binary assets, generated outputs, and JSON data archives over 1 MiB are excluded with a visible scope notice. The 20 MiB source-file and 200 MiB captured-code limits remain. Controlled writes enforce this scope; trusted shell can cross it, so its attribution remains uncertain. Baselines and comparisons cover captured files only. Snapshots and sessions currently require manual retention management.
+- Projects over 500 source files use declared signatures and conservative symbol-based call resolution. Anonymous callback nodes, member dispatch, symbol-reference edges, overload selection, and full semantic diagnostics are deferred and explicitly reported as partial analysis. Imports, named declarations, source inspection, and agent source search remain available. Large projects use scoped polling instead of exhausting native file watchers.
 - Guarded file tools reject escaping paths, symlink targets, ignored/generated files, and stale reads, and journal controlled writes. Trusted shell execution runs on the host with filesystem/network access; it is not an OS sandbox. Changes during shell execution or concurrent external edits can have uncertain attribution. There is no automatic undo, stash, checkout, commit, or destructive Git operation.
 - Linux CI is configured. Live-provider execution is opt-in and separate from deterministic test results.

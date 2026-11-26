@@ -83,7 +83,7 @@ export const PatchSchema = Type.Object({
   ),
 });
 export const TaskRequestSchema = Type.Object({
-  mode: literalUnion(["ask", "implement"]),
+  mode: literalUnion(["ask", "implement", "auto"]),
   prompt: Type.String({ minLength: 1, maxLength: 30000 }),
   selectedIds: Type.Array(Type.String(), { maxItems: 100 }),
   sourceRange: Type.Optional(AnchorSchema),
@@ -235,7 +235,10 @@ export const AgentTaskSchema = Type.Object({
   schemaVersion: Type.Literal(1),
   id: Type.String(),
   sessionId: Type.String(),
-  mode: literalUnion(["ask", "implement"]),
+  mode: literalUnion(["ask", "implement", "auto"]),
+  hasChanges: Type.Optional(Type.Boolean()),
+  provider: Type.Optional(Type.String()),
+  model: Type.Optional(Type.String()),
   prompt: Type.String(),
   status: literalUnion(["running", "completed", "cancelled", "failed"]),
   baselineId: Type.String(),

@@ -158,3 +158,15 @@ it("pinned Pi SDK streams, invokes custom tools, persists sessions, and settles 
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+it("rejects an unavailable explicit model rather than falling back to another provider", async () => {
+  const { resolveAgentModel } = await import(
+    "../../packages/pi-adapter/src/settings.ts"
+  );
+  const runtime = {
+    getModel: () => undefined,
+  } as unknown as import("@earendil-works/pi-coding-agent").ModelRuntime;
+  await expect(
+    resolveAgentModel(runtime, "/tmp", "openai-codex", "removed-model"),
+  ).rejects.toThrow("will not switch providers automatically");
+});

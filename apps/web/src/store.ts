@@ -17,6 +17,8 @@ interface ViewState {
   sourceRange?: SourceAnchor;
   panel: "inspect" | "agent";
   sourceOpen: boolean;
+  showDependencies: boolean;
+  rightOpen: boolean;
   set: (value: Partial<ViewState>) => void;
 }
 export const useWorkspace = create<ViewState>((set) => ({
@@ -26,7 +28,10 @@ export const useWorkspace = create<ViewState>((set) => ({
   mode: "actual",
   search: "",
   kinds: ["imports", "calls", "extends", "implements"],
-  panel: "inspect",
+  panel: "agent",
   sourceOpen: false,
-  set,
+  showDependencies: false,
+  rightOpen: true,
+  set: (value) =>
+    set({ ...value, ...(value.panel ? { rightOpen: true } : {}) }),
 }));

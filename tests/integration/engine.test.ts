@@ -386,7 +386,8 @@ describe("review and task lifecycle", () => {
     const { root, repo } = await fixture();
     const data = path.join(root, "workspace"),
       one = new Workspace(data, true);
-    let taskId = "";
+    let taskId = "",
+      changedTaskId = "";
     try {
       await one.open(repo);
       await one.setLayouts({ demo: { x: 40, y: 60 } });
@@ -399,6 +400,17 @@ describe("review and task lifecycle", () => {
       await waitFor(() => task.status !== "running");
       await one.review(task.id);
       taskId = task.id;
+      expect(one.publicState()!.tasks[0]).not.toHaveProperty("diff");
+      const changed = await one.start({
+        mode: "implement",
+        prompt: "Add caching",
+        selectedIds: [],
+        shellTrusted: false,
+      });
+      await waitFor(() => changed.status !== "running");
+      changedTaskId = changed.id;
+      expect(one.publicState()!.tasks.at(-1)?.hasChanges).toBe(true);
+      expect(one.publicState()!.tasks.at(-1)).not.toHaveProperty("diff");
     } finally {
       await one.close();
     }
@@ -409,6 +421,11 @@ describe("review and task lifecycle", () => {
         true,
       );
       expect(two.getLayouts()).toEqual({ demo: { x: 40, y: 60 } });
+      expect(
+        (await two.taskDiff(changedTaskId)).files?.some((f) =>
+          f.path.includes("cache-service"),
+        ),
+      ).toBe(true);
     } finally {
       await two.close();
     }
@@ -637,4 +654,62 @@ it("keeps callback targets unresolved and compares their distinct call expressio
     diff = compareGraphs(before, after);
   expect(diff.edges[first.id]).toBe("removed");
   expect(diff.edges[second.id]).toBeUndefined();
+});
+
+it("opens an app inside a large monorepo without snapshotting unrelated assets or data", async () => {
+  const { repo, store } = await fixture();
+  await fs.mkdir(path.join(repo, "apps/attorney"), { recursive: true });
+  await fs.mkdir(path.join(repo, "apps/marketing/public"), { recursive: true });
+  await fs.writeFile(
+    path.join(repo, "apps/attorney/tsconfig.json"),
+    JSON.stringify({ compilerOptions: { types: [] }, include: ["*.ts"] }),
+  );
+  await fs.writeFile(
+    path.join(repo, "apps/attorney/chat.ts"),
+    'export function chat() { return "Ask Presolve"; }',
+  );
+  await fs.writeFile(
+    path.join(repo, "apps/attorney/archive.json"),
+    Buffer.alloc(2 * 1024 * 1024, 32),
+  );
+  await fs.writeFile(
+    path.join(repo, "apps/marketing/public/giant.svg"),
+    Buffer.alloc(21 * 1024 * 1024, 32),
+  );
+  await git(repo, ["add", "."]);
+  await git(repo, [
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@local",
+    "commit",
+    "-m",
+    "monorepo",
+  ]);
+  const index = await git(repo, ["ls-files", "--stage"]);
+  const w = new Workspace(path.join(repo, "../monorepo-data"), true);
+  try {
+    const result = await w.open(path.join(repo, "apps/attorney"));
+    expect(result.state?.configPath).toBe("apps/attorney/tsconfig.json");
+    expect(
+      Object.values(w.require().graph.nodes).some((n) => n.name === "chat"),
+    ).toBe(true);
+    const matches = await w.search("ask presolve");
+    expect(matches.results[0]?.path).toBe("apps/attorney/chat.ts");
+    const before = await store.commit(
+      repo,
+      "HEAD",
+      "apps/attorney/tsconfig.json",
+    );
+    const after = await store.capture(repo, "apps/attorney/tsconfig.json");
+    expect(before.files["apps/marketing/public/giant.svg"]).toBeUndefined();
+    expect(after.files["apps/attorney/archive.json"]).toBeUndefined();
+    expect(Object.keys(before.files).sort()).toEqual(
+      Object.keys(after.files).sort(),
+    );
+    expect(after.warnings.join()).toContain("scope");
+    expect(await git(repo, ["ls-files", "--stage"])).toBe(index);
+  } finally {
+    await w.close();
+  }
 });

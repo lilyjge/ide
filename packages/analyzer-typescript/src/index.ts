@@ -10,7 +10,7 @@ import {
   type NodeKind,
   type Diagnostic,
 } from "@arch/core";
-export const ANALYZER_VERSION = "typescript-6.0.3/extractor-1";
+export const ANALYZER_VERSION = "typescript-6.0.3/extractor-2";
 const supported = /\.(?:[cm]?ts|tsx)$/;
 const slash = (p: string) => p.replaceAll("\\", "/");
 function globMatch(file: string, pattern: string) {
@@ -49,6 +49,10 @@ export class TypeScriptAnalyzer {
     workspaceId: string,
     revision = 1,
   ): CodeGraphSnapshot {
+    const started = Date.now();
+    const profile = (phase: string) => {
+      if (process.env.ARCH_PROFILE) console.error(phase, Date.now() - started);
+    };
     this.root = path.resolve(root);
     this.current = snapshot;
     const abs = (p: string) => path.resolve(this.root, p),
@@ -60,8 +64,7 @@ export class TypeScriptAnalyzer {
         relative.startsWith("../") ||
         path.isAbsolute(relative);
       return (
-        relative === "node_modules" ||
-        relative.startsWith("node_modules/") ||
+        relative.split("/").includes("node_modules") ||
         (outside && /\/node_modules(?:\/|$)/.test(slash(p))) ||
         p === ts.getDefaultLibFilePath({})
       );
@@ -73,10 +76,18 @@ export class TypeScriptAnalyzer {
       snapshot.files[rel(p)] !== undefined ||
       (external(p) && ts.sys.fileExists(p));
     const files = Object.keys(snapshot.files);
+    const directories = new Set<string>();
+    for (const filename of files) {
+      let dir = path.dirname(abs(filename));
+      while (dir.startsWith(this.root) && !directories.has(dir)) {
+        directories.add(dir);
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+      }
+    }
     const directoryExists = (p: string) =>
-      Object.keys(this.current!.files).some((f) =>
-        abs(f).startsWith(path.resolve(p) + path.sep),
-      ) ||
+      directories.has(path.resolve(p)) ||
       (external(p) && ts.sys.directoryExists(p));
     const readDirectory: ts.ParseConfigHost["readDirectory"] = (
       dir,
@@ -206,7 +217,9 @@ export class TypeScriptAnalyzer {
       );
     } else
       this.parsed!.fileNames = files.filter((f) => supported.test(f)).map(abs);
+    profile("host");
     const program = this.service.getProgram();
+    profile("program");
     if (!program) throw new Error("TypeScript could not construct a program");
     const checker = program.getTypeChecker(),
       nodes: Record<string, GraphNode> = {},
@@ -244,6 +257,7 @@ export class TypeScriptAnalyzer {
           snapshot.files[rel(f.fileName)] &&
           supported.test(f.fileName),
       );
+    const largeProject = sourceFiles.length > 500;
     const anchor = (
       node: ts.Node,
       sf = node.getSourceFile(),
@@ -274,16 +288,16 @@ export class TypeScriptAnalyzer {
       this.tokenCache.set(s, out);
       return out;
     };
-    const fileId = (f: string) => workspaceId + ":file:" + f;
+    const fileId = (f: string) => workspaceId + ":file:" + hash(f);
     const directory = (dir: string): string => {
       if (dir === "." || !dir) return rootId;
-      const id = workspaceId + ":module:" + dir;
+      const id = workspaceId + ":module:" + hash(dir);
       create(
         id,
         "module",
         path.posix.basename(dir),
         directory(path.posix.dirname(dir)),
-      );
+      ).key = workspaceId + ":module:" + dir;
       return id;
     };
     const addEdge = (
@@ -336,6 +350,7 @@ export class TypeScriptAnalyzer {
           path.basename(filename),
           directory(path.posix.dirname(filename)),
         );
+      file.key = workspaceId + ":file:" + filename;
       file.sources = [anchor(sf)];
       file.textHash = hash(sf.text);
       file.implementationHash = hash(tokens(sf.text));
@@ -382,6 +397,10 @@ export class TypeScriptAnalyzer {
               : (node.name?.text ?? "callback@" + node.getStart(sf));
         }
         let owner = parent;
+        if (largeProject && name?.startsWith("callback@")) {
+          kind = undefined;
+          name = undefined;
+        }
         if (kind && name) {
           const modifiers = ts.canHaveModifiers(node)
             ? ts.getModifiers(node)
@@ -389,9 +408,16 @@ export class TypeScriptAnalyzer {
           const isStatic = modifiers?.some(
             (m) => m.kind === ts.SyntaxKind.StaticKeyword,
           );
-          const key =
-              parent + "/" + kind + ":" + (isStatic ? "static:" : "") + name,
+          const canonicalKey =
+            (nodes[parent]?.key ?? parent) +
+            "/" +
+            kind +
+            ":" +
+            (isStatic ? "static:" : "") +
+            name;
+          const key = workspaceId + ":symbol:" + hash(canonicalKey),
             n = create(key, kind, name, parent);
+          n.key = canonicalKey;
           owner = key;
           declarations.set(node, key);
           if (node.parent && ts.isVariableDeclaration(node.parent))
@@ -421,7 +447,7 @@ export class TypeScriptAnalyzer {
                 node.parameters.map((p) => p.getText(sf)).join(", ") +
                 "): " +
                 node.type.getText(sf);
-            } else {
+            } else if (!largeProject) {
               const sig = checker.getSignatureFromDeclaration(
                 node as ts.SignatureDeclaration,
               );
@@ -481,6 +507,7 @@ export class TypeScriptAnalyzer {
       };
       ts.forEachChild(sf, (n) => walk(n, id));
     }
+    profile("declarations");
     const symbolTarget = (
       symbol: ts.Symbol | undefined,
     ): string | undefined => {
@@ -569,9 +596,12 @@ export class TypeScriptAnalyzer {
           const expression = node.expression;
           let target: string | undefined;
           try {
-            const sig = checker.getResolvedSignature(node);
+            const sig = largeProject
+              ? undefined
+              : checker.getResolvedSignature(node);
             if (sig?.declaration) target = declarations.get(sig.declaration);
-            target ??= symbolTarget(checker.getSymbolAtLocation(expression));
+            if (!largeProject || ts.isIdentifier(expression))
+              target ??= symbolTarget(checker.getSymbolAtLocation(expression));
             if (target && nodes[target]?.kind === "file") target = undefined;
           } catch {}
           if (
@@ -609,8 +639,14 @@ export class TypeScriptAnalyzer {
             );
         }
         if (
+          !largeProject &&
           ts.isIdentifier(node) &&
           !declarations.has(node) &&
+          (!largeProject ||
+            (!ts.isPropertyAccessExpression(node.parent) &&
+              !ts.isJsxOpeningElement(node.parent) &&
+              !ts.isJsxSelfClosingElement(node.parent) &&
+              !ts.isJsxClosingElement(node.parent))) &&
           !ts.isImportSpecifier(node.parent) &&
           !ts.isExportSpecifier(node.parent)
         ) {
@@ -633,13 +669,24 @@ export class TypeScriptAnalyzer {
         };
         addEdge("contains", n.parentId, n.id, s);
       }
+    profile("relationships");
     const diagnostics = [
       ...parseDiagnostics,
       ...this.parsed!.errors.map((d) => this.diagnostic(d)),
       ...program.getSyntacticDiagnostics().map((d) => this.diagnostic(d)),
-      ...program.getSemanticDiagnostics().map((d) => this.diagnostic(d)),
+      ...(largeProject
+        ? []
+        : sourceFiles
+            .flatMap((sf) => program.getSemanticDiagnostics(sf))
+            .map((d) => this.diagnostic(d))),
       ...program.getOptionsDiagnostics().map((d) => this.diagnostic(d)),
     ];
+    if (largeProject)
+      diagnostics.push({
+        category: "warning",
+        message:
+          "Large project: signatures use declared syntax and calls use symbol resolution; member-call dispatch, symbol-reference edges, anonymous callback nodes, overload selection and full semantic diagnostics are deferred. Run the project type checker for complete type diagnostics.",
+      });
     if (this.parsed!.projectReferences?.length)
       diagnostics.push({
         category: "warning",

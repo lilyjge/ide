@@ -1,4 +1,5 @@
 import Fastify from "fastify";
+import type { ServerResponse } from "node:http";
 import { createServer as createViteServer } from "vite";
 import fastifyStatic from "@fastify/static";
 import path from "node:path";
@@ -9,6 +10,7 @@ import { git } from "./repository.ts";
 import { randomBytes } from "node:crypto";
 import { Type } from "typebox";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { configuredModel } from "@arch/pi-adapter";
 import { Workspace } from "./workspace.ts";
 import {
   CodeGraphSnapshotSchema,
@@ -25,6 +27,7 @@ export async function createApp(
   } = {},
 ) {
   const app = Fastify({ logger: false, bodyLimit: 1024 * 1024 });
+  const streams = new Set<ServerResponse>();
   const workspace = new Workspace(
     options.dataDir ??
       process.env.ARCH_DATA_DIR ??
@@ -114,13 +117,19 @@ export async function createApp(
     return workspace.open(demo);
   });
   app.get("/api/state", async () => ({
-    state: workspace.state ?? null,
+    state: workspace.publicState(),
     layouts: workspace.getLayouts(),
   }));
+  app.get<{ Querystring: { q?: string } }>("/api/search", async (req) =>
+    workspace.search(req.query.q ?? ""),
+  );
   app.get(
     "/api/graph",
     { schema: { response: { 200: CodeGraphSnapshotSchema } } },
     async () => workspace.require().graph,
+  );
+  app.get<{ Params: { id: string } }>("/api/tasks/:id/diff", async (req) =>
+    workspace.taskDiff(req.params.id),
   );
   app.get<{ Params: { id: string } }>("/api/nodes/:id", async (req, reply) => {
     const g = workspace.require().graph;
@@ -222,6 +231,7 @@ export async function createApp(
       };
     const runtime = await ModelRuntime.create();
     return {
+      configured: await configuredModel(workspace.state?.root),
       models: runtime
         .getModels()
         .map((m) => ({ provider: m.provider, id: m.id, name: m.name })),
@@ -259,7 +269,9 @@ export async function createApp(
       () => reply.raw.write(": heartbeat\n\n"),
       15000,
     );
+    streams.add(reply.raw);
     req.raw.on("close", () => {
+      streams.delete(reply.raw);
       clearInterval(keepalive);
       unsub();
     });
@@ -295,9 +307,12 @@ export async function createApp(
       });
     }
   }
+  app.addHook("preClose", async () => {
+    for (const stream of streams) stream.end();
+    await vite?.close();
+  });
   app.addHook("onClose", async () => {
     await workspace.close();
-    await vite?.close();
   });
   return { app, workspace, token };
 }

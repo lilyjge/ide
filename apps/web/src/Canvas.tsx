@@ -160,9 +160,17 @@ function CanvasInner({
   const projection = useMemo(
     () =>
       graph
-        ? projectGraph(graph, { focus, expanded, search, kinds, limit: 200 })
+        ? projectGraph(graph, {
+            focus,
+            expanded,
+            search,
+            kinds,
+            limit: 200,
+            hideExternal: !view.showDependencies,
+            hideContext: !view.showDependencies,
+          })
         : undefined,
-    [graph, focus, expanded, search, kinds],
+    [graph, focus, expanded, search, kinds, view.showDependencies],
   );
   const proposedNodes = useMemo(
     () =>
@@ -195,6 +203,7 @@ function CanvasInner({
     if (!graph || !projection) return [];
     const model: Node<ComponentData>[] = projection.nodes.map((n, i) => ({
       id: n.id,
+      selected: view.selected.includes(n.id),
       type: "component",
       position: positions.current[n.id] ?? {
         x: (i % 5) * 280,
@@ -295,6 +304,7 @@ function CanvasInner({
     ready,
     workspace?.patch,
     taskDiff,
+    view.selected.join("|"),
   ]);
   useEffect(() => {
     setNodes((previous) =>
@@ -310,6 +320,26 @@ function CanvasInner({
       }),
     );
   }, [model, setNodes]);
+  useEffect(() => {
+    const targets = view.selected
+      .filter((id) =>
+        model.some(
+          (node) => node.id === id && node.data.component.kind === "file",
+        ),
+      )
+      .map((id) => ({ id }));
+    if (!targets.length) return;
+    const timer = setTimeout(() => {
+      void fitView({
+        nodes: targets,
+        padding: 0.3,
+        minZoom: 0.7,
+        maxZoom: 1.1,
+        duration: 200,
+      });
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [view.selected.join("|"), focus]);
   const layoutKey = [
     workspace?.workspaceId,
     proposedNodes.map((n) => n.nodeId).join(","),
@@ -317,6 +347,7 @@ function CanvasInner({
     expanded.join(","),
     mode,
     search,
+    view.showDependencies,
     arrange,
     ready,
   ].join("|");
@@ -379,7 +410,24 @@ function CanvasInner({
           }),
         );
         restoring.current = false;
-        setTimeout(() => void fitView({ padding: 0.15, duration: 200 }), 80);
+        setTimeout(() => {
+          const selected = useWorkspace
+            .getState()
+            .selected.filter((id) =>
+              model.some(
+                (node) => node.id === id && node.data.component.kind === "file",
+              ),
+            );
+          void fitView({
+            ...(selected.length
+              ? { nodes: selected.map((id) => ({ id })) }
+              : {}),
+            padding: 0.15,
+            minZoom: selected.length ? 0.6 : 0.15,
+            maxZoom: 1.1,
+            duration: 200,
+          });
+        }, 80);
       })
       .catch((error) => setLayoutError(String(error)));
   }, [layoutKey]);
@@ -455,8 +503,10 @@ function CanvasInner({
         {mode === "diff"
           ? "Review architecture"
           : mode === "proposals"
-            ? "Design architecture"
-            : "Live architecture"}
+            ? "Draft change plan"
+            : focus
+              ? graph?.nodes[focus]?.name
+              : "Code map"}
         <span className="canvas-count">
           {projection?.nodes.length} components · {projection?.edges.length}{" "}
           connections

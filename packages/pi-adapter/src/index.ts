@@ -9,9 +9,10 @@ import type {
 } from "@arch/core";
 export interface AgentRunRequest {
   root: string;
+  configPath?: string;
   dataDir: string;
   sessionId: string;
-  mode: "ask" | "implement";
+  mode: "ask" | "implement" | "auto";
   prompt: string;
   context: AgentContext;
   patch: ArchitecturePatch;
@@ -40,6 +41,7 @@ export class PiAdapter implements AgentAdapterV1 {
   constructor(
     private getGraph?: () => CodeGraphSnapshot,
     private getSource?: (anchor: SourceAnchor) => Promise<{ content: string }>,
+    private searchSource?: (query: string) => Promise<unknown>,
   ) {}
   readonly version = 1;
   private child?: ChildProcess;
@@ -62,6 +64,26 @@ export class PiAdapter implements AgentAdapterV1 {
     this.done = new Promise((resolve, reject) => {
       let error: string | undefined;
       child.on("message", (event: AdapterEvent) => {
+        if (event.type === "search-query") {
+          void this.searchSource?.(String(event.query ?? ""))
+            .then((result) => {
+              if (child.connected)
+                child.send({
+                  type: "search-response",
+                  queryId: event.queryId,
+                  result,
+                });
+            })
+            .catch((error) => {
+              if (child.connected)
+                child.send({
+                  type: "search-response",
+                  queryId: event.queryId,
+                  error: String(error),
+                });
+            });
+          return;
+        }
         if (event.type === "source-query") {
           void this.getSource?.(event.anchor as SourceAnchor)
             .then((source) => {
@@ -166,3 +188,5 @@ export function contextFor(
     truncated,
   };
 }
+
+export { configuredModel, resolveAgentModel } from "./settings.ts";

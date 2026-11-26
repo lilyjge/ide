@@ -77,13 +77,26 @@ test("navigate real code, propose caching, implement and review", async ({
     await expect(page.locator(".monaco-editor").first()).toBeVisible({
       timeout: 30000,
     });
-    await page.getByRole("button", { name: "✧ Ask Pi", exact: true }).click();
-    await page.getByRole("button", { name: "↑", exact: true }).click();
+    await page
+      .getByRole("button", {
+        name: "Discuss this code with Pi ↗",
+        exact: true,
+      })
+      .click();
+    await page
+      .getByLabel("Message Pi")
+      .fill("Explain this method and its dependencies.");
+    await page.getByRole("button", { name: "Send →", exact: true }).click();
     await expect(page.locator(".agent-message").last()).toContainText(
       "grounded",
       { timeout: 30000 },
     );
-    await page.getByRole("button", { name: "Inspector", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Code details", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Change plan · optional", exact: true })
+      .click();
     await page
       .getByRole("button", { name: "+ Propose component", exact: true })
       .click();
@@ -157,7 +170,9 @@ test("navigate real code, propose caching, implement and review", async ({
     await expect(
       page.getByRole("heading", { name: "CacheService", exact: true }),
     ).toBeVisible();
-    await page.getByRole("button", { name: "Inspector", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Code details", exact: true })
+      .click();
     await page.locator(".inspector .source-link").click();
     await expect(page.locator(".monaco-diff-editor")).toBeVisible();
     await expect(

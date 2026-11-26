@@ -156,6 +156,10 @@ export async function listFiles(root: string) {
         .filter((p) => !ignored(p))
     : [...(await walk(root))];
 }
+// Snapshots cover the selected app and shared workspace source, not unrelated apps
+// or asset/data archives. Apply the same rule to working and historical states.
+export { snapshotIncludes } from "@arch/core/paths";
+import { snapshotIncludes } from "@arch/core/paths";
 export async function discoverConfigs(root: string) {
   return (await listFiles(root))
     .filter((f) => /(^|\/)tsconfig(?:\.[^/]*)?\.json$/.test(f))
@@ -279,7 +283,9 @@ export class SnapshotStore {
     configPath?: string,
   ): Promise<SourceSnapshot> {
     const files: SourceSnapshot["files"] = {};
-    const paths = [...new Set(await listFiles(root))].sort();
+    const allPaths = [...new Set(await listFiles(root))].sort();
+    const paths = allPaths.filter((p) => snapshotIncludes(p, configPath));
+    let omitted = allPaths.length - paths.length;
     let total = 0;
     for (const p of paths) {
       const full = await safePath(root, p, true);
@@ -292,8 +298,15 @@ export class SnapshotStore {
       }
       if (stat.isSymbolicLink()) continue;
       if (!stat.isFile()) continue;
-      if (stat.size > 20 * 1024 * 1024)
-        throw new Error("Snapshot file exceeds 20 MiB: " + p);
+      if (
+        stat.size > 20 * 1024 * 1024 ||
+        (p.endsWith(".json") && stat.size > 1024 * 1024)
+      ) {
+        if (/\.[cm]?tsx?$/.test(p))
+          throw new Error("Source file exceeds 20 MiB: " + p);
+        omitted++;
+        continue;
+      }
       total += stat.size;
       if (total > 200 * 1024 * 1024)
         throw new Error("Workspace exceeds the MVP snapshot limit (200 MiB)");
@@ -343,11 +356,18 @@ export class SnapshotStore {
       dependencyFingerprint: digest(JSON.stringify(lock) + dependencyStamp),
       createdAt: new Date().toISOString(),
       configPath,
-      warnings: head.trim()
-        ? []
-        : [
-            "This directory has no Git HEAD; commit comparisons are unavailable.",
-          ],
+      warnings: [
+        ...(omitted
+          ? [
+              `Code review scope: ${omitted} unrelated, asset, generated, or oversized data files are excluded. Source comparisons and task baselines cover captured files only.`,
+            ]
+          : []),
+        ...(!head.trim()
+          ? [
+              "This directory has no Git HEAD; commit comparisons are unavailable.",
+            ]
+          : []),
+      ],
     };
   }
   async commit(
@@ -359,16 +379,29 @@ export class SnapshotStore {
     const commit = (
       await git(root, ["rev-parse", "--verify", ref + "^{commit}"])
     ).trim();
-    const entries = (await git(root, ["ls-tree", "-rz", "--full-tree", commit]))
+    const entries = (
+      await git(root, ["ls-tree", "-rzl", "--full-tree", commit])
+    )
       .split("\0")
       .filter(Boolean)
       .map((entry) => {
         const tab = entry.indexOf("\t"),
-          [mode, type, oid] = entry.slice(0, tab).split(" ");
-        return { mode, type, oid, filename: entry.slice(tab + 1) };
+          [mode, type, oid, size] = entry.slice(0, tab).trim().split(/\s+/);
+        return {
+          mode,
+          type,
+          oid,
+          size: Number(size),
+          filename: entry.slice(tab + 1),
+        };
       })
       .filter(
-        (e) => e.type === "blob" && !ignored(e.filename) && e.mode !== "120000",
+        (e) =>
+          e.type === "blob" &&
+          snapshotIncludes(e.filename, configPath) &&
+          e.mode !== "120000" &&
+          e.size <= 20 * 1024 * 1024 &&
+          (!e.filename.endsWith(".json") || e.size <= 1024 * 1024),
       );
     const blobs = await gitBlobs(root, [...new Set(entries.map((e) => e.oid))]);
     const files: SourceSnapshot["files"] = {};

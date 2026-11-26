@@ -1,8 +1,9 @@
 import { Worker } from "node:worker_threads";
-import type { CodeGraphSnapshot, SourceSnapshot } from "@arch/core";
+import { hash, type CodeGraphSnapshot, type SourceSnapshot } from "@arch/core";
 export class AnalysisWorker {
   private worker: Worker;
   private serial = 0;
+  private cached?: { key: string; graph: CodeGraphSnapshot };
   private pending = new Map<
     number,
     { resolve: (g: CodeGraphSnapshot) => void; reject: (e: Error) => void }
@@ -37,9 +38,27 @@ export class AnalysisWorker {
     workspaceId: string,
     revision: number,
   ) {
+    const key = hash(
+      root +
+        workspaceId +
+        snapshot.configPath +
+        snapshot.dependencyFingerprint +
+        JSON.stringify(
+          Object.entries(snapshot.files).map(([p, f]) => [p, f.hash]),
+        ) +
+        JSON.stringify(snapshot.warnings),
+    );
+    if (this.cached?.key === key)
+      return Promise.resolve({ ...this.cached.graph, revision });
     const id = ++this.serial;
     return new Promise<CodeGraphSnapshot>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      this.pending.set(id, {
+        resolve: (graph) => {
+          this.cached = { key, graph };
+          resolve(graph);
+        },
+        reject,
+      });
       this.worker.postMessage({ id, root, snapshot, workspaceId, revision });
     });
   }

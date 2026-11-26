@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 const exec = promisify(execFile);
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { safePath } from "@arch/core/paths";
+import { safePath, snapshotIncludes } from "@arch/core/paths";
 export interface MutationRecord {
   path: string;
   beforeHash: string | null;
@@ -20,6 +20,7 @@ export class GuardedWorkspaceFiles {
   constructor(
     private root: string,
     private onMutation: (record: MutationRecord) => void,
+    private configPath?: string,
   ) {}
   async readFile(requested: string) {
     const full = await safePath(this.root, requested);
@@ -48,6 +49,13 @@ export class GuardedWorkspaceFiles {
     const operation = async () => {
       const full = await safePath(this.root, requested, true);
       const relative = path.relative(this.root, full);
+      if (
+        !snapshotIncludes(relative.replaceAll("\\", "/"), this.configPath) ||
+        (relative.endsWith(".json") && Buffer.byteLength(content) > 1024 * 1024)
+      )
+        throw new Error(
+          "This file is outside the selected project code snapshot scope.",
+        );
       if (
         relative
           .split(path.sep)
