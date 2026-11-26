@@ -1,5 +1,7 @@
+import { componentDescriptions } from "./descriptions";
 import {
   useEffect,
+  useMemo,
   useState,
   useCallback,
   useRef,
@@ -287,6 +289,10 @@ export function App() {
     relationship = graph?.edges[selected[0]],
     task = workspace?.tasks.at(-1),
     running = workspace?.tasks.find((t) => t.status === "running");
+  const descriptions = useMemo(
+    () => componentDescriptions(Object.values(graph?.nodes ?? {})),
+    [graph],
+  );
   const open = async (path: string, configPath?: string, inferred = false) =>
     safely(async () => {
       const r = await api<{
@@ -878,9 +884,9 @@ export function App() {
                         <span className="evidence-badge">CODE-DERIVED</span>
                       </div>
                       <h2>{node.name}</h2>
-                      {node.documentation && (
+                      {descriptions.get(node.id) && (
                         <p className="code-documentation">
-                          {node.documentation}
+                          {descriptions.get(node.id)}
                         </p>
                       )}
                       {node.sources[0] && (

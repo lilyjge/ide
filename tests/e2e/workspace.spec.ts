@@ -183,6 +183,18 @@ test("navigate code, attach multiple components, implement through one chat and 
         exact: true,
       }),
     ).toBeVisible();
+    await expect(
+      page
+        .locator(".react-flow__node")
+        .filter({
+          has: page.locator(".node-title", {
+            hasText: /^retrieval-service\.ts$/,
+          }),
+        })
+        .locator(".node-caption"),
+    ).toHaveText(
+      "RetrievalService: Retrieves provider results and records normalized queries.",
+    );
     await page
       .getByRole("button", { name: "Expand retrieval-service.ts", exact: true })
       .click();

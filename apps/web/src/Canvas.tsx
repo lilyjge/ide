@@ -28,6 +28,7 @@ import {
 } from "@arch/core";
 import { useWorkspace } from "./store";
 import { api } from "./api";
+import { componentDescriptions } from "./descriptions";
 import { DisclosureLayout } from "./layout";
 import "@xyflow/react/dist/style.css";
 const labels: Record<NodeKind, string> = {
@@ -63,6 +64,7 @@ interface ComponentData extends Record<string, unknown> {
   proposed?: boolean;
   internal?: number;
   intent?: string;
+  description?: string;
 }
 export const ComponentNode = memo(function ComponentNode({
   data,
@@ -107,10 +109,10 @@ export const ComponentNode = memo(function ComponentNode({
       {!expanded && (
         <div
           className="node-caption"
-          title={n.documentation}
-          data-documentation={n.documentation ? "true" : undefined}
+          title={data.description}
+          data-documentation={data.description ? "true" : undefined}
         >
-          {n.documentation ||
+          {data.description ||
             n.signature?.split("\n")[0] ||
             n.sources[0]?.path ||
             (hasChildren ? "Folder" : "External boundary")}
@@ -185,6 +187,10 @@ function CanvasInner({
   const worker = useRef<InstanceType<typeof ELK> | undefined>(undefined);
   const requestId = useRef(0);
   const graph = mode === "diff" && diff ? diff.graph : workspace?.graph;
+  const descriptions = useMemo(
+    () => componentDescriptions(Object.values(graph?.nodes ?? {})),
+    [graph],
+  );
   const projection = useMemo(
     () =>
       graph
@@ -247,6 +253,7 @@ function CanvasInner({
       height: 140,
       data: {
         component: n,
+        description: descriptions.get(n.id),
         expanded: expanded.includes(n.id),
         hasChildren: Object.values(graph.nodes).some(
           (x) => x.parentId === n.id,
@@ -326,6 +333,7 @@ function CanvasInner({
     });
   }, [
     graph,
+    descriptions,
     projection,
     expanded,
     mode,
