@@ -1753,3 +1753,138 @@ dd pre {
   outline: 2px solid var(--green);
   outline-offset: 3px;
 }
+.project-selector {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 11px;
+  margin-left: auto;
+}
+.project-selector select {
+  max-width: 260px;
+  padding: 6px 8px;
+}
+.sidebar-explanation {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+  padding: 0 16px;
+  margin: 0 0 15px;
+}
+.tree-kind {
+  display: block;
+  font-size: 10px;
+  color: var(--muted);
+  padding-top: 2px;
+}
+.move-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  white-space: nowrap;
+  margin-left: auto;
+  pointer-events: auto;
+}
+.canvas-toolbar .canvas-count {
+  margin-left: 10px;
+}
+.canvas-toolbar button {
+  margin-left: 4px;
+}
+.attach-node {
+  margin-left: auto;
+}
+.selection-context {
+  padding: 10px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+.selection-context > span {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.attach-code-button {
+  align-self: flex-start;
+  margin-bottom: 8px;
+  font-size: 11px;
+}
+.context-chips {
+  max-height: 110px;
+  overflow: auto;
+  flex-wrap: wrap;
+}
+.attachment-results {
+  max-height: 360px;
+  overflow: auto;
+  margin: 12px 0;
+}
+.attachment-results > label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+.attachment-results input {
+  width: auto;
+}
+.attachment-results strong,
+.attachment-results small {
+  display: block;
+}
+.attachment-results small {
+  color: var(--muted);
+  font-size: 10px;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 900px) {
+  .project-selector {
+    font-size: 0;
+  }
+  .project-selector select {
+    font-size: 10px;
+    max-width: 170px;
+  }
+  .canvas-toolbar .canvas-count {
+    display: none;
+  }
+  .move-toggle {
+    font-size: 9px;
+  }
+}
+.map-overview {
+  position: absolute;
+  z-index: 6;
+  right: 12px;
+  bottom: 12px;
+  width: 145px;
+  height: 100px;
+  cursor: crosshair;
+}
+.map-overview .react-flow__minimap {
+  position: static !important;
+  margin: 0;
+  width: 145px !important;
+  height: 100px !important;
+}
+.projection-limit {
+  right: 180px;
+  pointer-events: none;
+}
+.canvas-error {
+  right: 180px;
+}

@@ -1,6 +1,6 @@
 # Stratum
 
-An architecture-native IDE for local TypeScript repositories. Talk to Pi about your code while navigating a source-derived map. Questions and change requests use the same conversation; selecting components and sketching a change plan are optional.
+An architecture-native IDE for local TypeScript repositories. Talk to Pi about your code while navigating a source-derived map. Questions and change requests use the same conversation; attaching components is optional.
 
 ## Run
 
@@ -26,12 +26,12 @@ npm start
 
 1. Open an app directory directly, or open a monorepo and choose its TypeScript configuration. The selected app is the initial map scope. Dependencies stay hidden until **Show surrounding dependencies** is enabled.
 2. Type a question or change request into Pi and press **Send**. Pi searches paths and source text, reads files, and chooses its tools. No Ask/Implement mode selection is required. The selected provider/model is explicit; an unavailable configured model produces an error rather than a provider fallback.
-3. Optionally click components for **Code details**, expand them, or double-click to enter. Read-only source and selected ranges can be attached as context. Cited source paths in Pi responses open their file and map location.
-4. **Change plan · optional** lets you sketch components, typed relationships, renames, removals, and instructions before implementation. It expresses intent; only source changes alter the actual map.
+3. Drag anywhere on the map to pan, pinch or Ctrl/Cmd-scroll to zoom, and use the overview to click, drag, or scroll around the map. Components stay fixed unless **Move components** is enabled. Expansion preserves the camera; **Fit View** and **Arrange** are explicit controls.
+4. Click a component to attach it directly to Pi chat; click more components to add them alongside it. Remove an attachment with its ×. Use the **Code details** tab to inspect the selected component, expand it on the map, or double-click to enter. **＋ Attach code** also lets you search for files and symbols. Attachments stay in place while you inspect other code. Read-only selected source ranges can also be attached. Switch between apps and packages with **Project** in the top bar; one TypeScript project is analyzed at a time.
 5. Shell execution requires **Allow shell for this task**. Controlled file edits work without shell. You can keep navigating, queue follow-ups, or stop a run while preserving existing edits.
 6. Tasks that change code offer **Review task changes**. Large task diffs load on demand. Unchanged questions do not create empty source/architecture reviews. Marking a result reviewed does not commit, reset, or roll back files.
 
-A sample task: add `CacheService` under the services module with `src/services/cache-service.ts` as its intended file; connect `RetrievalService` to it with **calls**; request caching by normalized query, invalidation, and preservation of existing retrieval behavior.
+A sample chat request: “Add query caching with normalized queries and invalidation. Preserve retrieval behavior.” You can attach `RetrievalService` and `QueryRepository` for context, or let Pi find the relevant code.
 
 To create another disposable sample manually:
 
@@ -88,7 +88,7 @@ npm run bench
 
 Integration tests cover provenance, aliases, overloads, heritage, stable identities, implementation-only diffs, historical source isolation, partial analysis, bounded projection, external changes, dirty-worktree preservation, reconciliation, source-path checks, concurrent-write rejection, queued tasks, cancellation, and restart persistence. A separate contract test exercises the real pinned Pi SDK with an injected model stream to verify tool calls, events, session history, and abort handling.
 
-The browser test opens a real temporary Git repository, expands to a method, opens Monaco, asks a contextual question, stages a cache component and typed relationship, runs a deterministic implementation, and reviews reconciliation and source diffs. The test double is available only when the server is explicitly started with `ARCH_TEST_AGENT=1`; the interface displays a TEST AGENT badge.
+The browser test opens a real temporary Git repository, expands to a method, opens Monaco, asks a contextual question, checks pan/zoom and stable expansion, attaches several components, runs a deterministic caching implementation through chat, and reviews source diffs. The test double is available only when the server is explicitly started with `ARCH_TEST_AGENT=1`; the interface displays a TEST AGENT badge.
 
 Latest scale measurements on an Apple M4, Node 24.20.0, with 500 files, approximately 50,000 lines and 49,502 graph entities:
 

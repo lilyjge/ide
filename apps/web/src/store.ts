@@ -10,6 +10,8 @@ interface ViewState {
   focus?: string;
   expanded: string[];
   selected: string[];
+  attachedIds: string[];
+  attachedRange?: SourceAnchor;
   mode: "actual" | "proposals" | "diff";
   diff?: GraphDiff;
   search: string;
@@ -25,6 +27,7 @@ export const useWorkspace = create<ViewState>((set) => ({
   workspace: null,
   expanded: [],
   selected: [],
+  attachedIds: [],
   mode: "actual",
   search: "",
   kinds: ["imports", "calls", "extends", "implements"],

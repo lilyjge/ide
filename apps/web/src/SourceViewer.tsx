@@ -2,7 +2,7 @@ import Editor, { DiffEditor, loader } from "@monaco-editor/react";
 import * as monaco from "monaco-editor/esm/vs/editor/editor.api.js";
 import "monaco-editor/esm/vs/basic-languages/typescript/typescript.contribution.js";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useLayoutEffect, useState, useRef } from "react";
 import { api } from "./api";
 import type {
   SourceAnchor,
@@ -15,6 +15,32 @@ import { useWorkspace } from "./store";
   getWorker: () => new EditorWorker(),
 };
 loader.config({ monaco });
+// Monaco requires the diff model to be detached before its source models are disposed.
+// The React wrapper disposes these in the opposite order with Monaco 0.55.
+function ManagedDiff(props: React.ComponentProps<typeof DiffEditor>) {
+  const editor = useRef<monaco.editor.IStandaloneDiffEditor | null>(null);
+  useLayoutEffect(
+    () => () => {
+      const instance = editor.current;
+      const models = instance?.getModel();
+      instance?.setModel(null);
+      models?.original.dispose();
+      models?.modified.dispose();
+      editor.current = null;
+    },
+    [],
+  );
+  return (
+    <DiffEditor
+      {...props}
+      keepCurrentOriginalModel
+      keepCurrentModifiedModel
+      onMount={(instance) => {
+        editor.current = instance;
+      }}
+    />
+  );
+}
 export default function SourceViewer({
   node,
   diff,
@@ -108,7 +134,7 @@ export default function SourceViewer({
   return (
     <div className="source-editor">
       {diff || fileChange ? (
-        <DiffEditor
+        <ManagedDiff
           theme="vs-dark"
           language="typescript"
           original={original}

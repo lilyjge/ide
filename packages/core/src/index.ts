@@ -307,10 +307,10 @@ export function projectGraph(
         (n) => n.id !== graph.rootId && n.name.toLowerCase().includes(search),
       )
     : candidates;
-  for (const n of all
-    .filter((n) => !opts.hideExternal || n.kind !== "external")
-    .slice(0, opts.limit ?? 200))
-    visible.set(n.id, n);
+  const eligible = all.filter(
+    (n) => !opts.hideExternal || n.kind !== "external",
+  );
+  for (const n of eligible.slice(0, opts.limit ?? 200)) visible.set(n.id, n);
   const representative = (id?: string): string | undefined => {
     if (!id) return;
     return [id, ...ancestors(graph, id)].find((x) => visible.has(x));
@@ -377,7 +377,7 @@ export function projectGraph(
     schemaVersion: 1,
     nodes: [...visible.values()],
     edges: [...grouped.values()],
-    hidden: Math.max(0, all.length - visible.size),
+    hidden: Math.max(0, eligible.length - (opts.limit ?? 200)),
     internalCounts,
   };
 }

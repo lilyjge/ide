@@ -6,34 +6,20 @@ import {
   lazy,
   Suspense,
 } from "react";
-import type { Connection } from "@xyflow/react";
 import {
   ancestors,
   children,
-  emptyPatch,
   projectGraph,
   type WorkspaceState,
   type GraphDiff,
-  type GraphNode,
-  type NodeKind,
   type EdgeKind,
   type FileChange,
-  type PatchOperation,
   type WorkspaceEvent,
 } from "@arch/core";
 import { api, setToken } from "./api";
 import { useWorkspace } from "./store";
 import { Canvas } from "./Canvas";
 const SourceViewer = lazy(() => import("./SourceViewer"));
-const kindOptions: NodeKind[] = [
-  "class",
-  "interface",
-  "function",
-  "method",
-  "file",
-  "module",
-  "type",
-];
 const edgeOptions: EdgeKind[] = [
   "calls",
   "imports",
@@ -64,17 +50,7 @@ export function App() {
       configs: string[];
       inferred?: boolean;
     } | null>(null),
-    [newNode, setNewNode] = useState(false),
-    [newName, setNewName] = useState(""),
-    [newKind, setNewKind] = useState<NodeKind>("class"),
-    [intendedFile, setIntendedFile] = useState(""),
-    [edgeDraft, setEdgeDraft] = useState<{ from: string; to: string } | null>(
-      null,
-    ),
-    [edgeKind, setEdgeKind] = useState<EdgeKind>("calls"),
     [prompt, setPrompt] = useState(""),
-    [taskMode, setTaskMode] = useState<"ask" | "implement" | "auto">("auto"),
-    [preview, setPreview] = useState(false),
     [trust, setTrust] = useState(false),
     [beforeRef, setBeforeRef] = useState("HEAD"),
     [afterRef, setAfterRef] = useState("WORKTREE"),
@@ -89,9 +65,9 @@ export function App() {
     [provider, setProvider] = useState("anthropic"),
     [key, setKey] = useState(""),
     [testAgent, setTestAgent] = useState(false),
-    [stream, setStream] = useState(""),
-    [renameValue, setRenameValue] = useState<string | null>(null),
-    [annotation, setAnnotation] = useState<string | null>(null);
+    [stream, setStream] = useState("");
+  const [attachmentDialog, setAttachmentDialog] = useState(false);
+  const [attachmentQuery, setAttachmentQuery] = useState("");
   const [searchResults, setSearchResults] = useState<
     { id: string; name: string; path: string; excerpt: string }[]
   >([]);
@@ -136,6 +112,10 @@ export function App() {
             expanded: saved.expanded.filter(
               (id: string) => workspace.graph.nodes[id],
             ),
+            attachedIds: (saved.attachedIds ?? []).filter(
+              (id: string) =>
+                workspace.graph.nodes[id] || workspace.graph.edges[id],
+            ),
             selected: saved.selected.filter(
               (id: string) =>
                 workspace.graph.nodes[id] || workspace.graph.edges[id],
@@ -147,10 +127,15 @@ export function App() {
     try {
       localStorage.setItem(
         "stratum.navigation." + id,
-        JSON.stringify({ focus, expanded, selected }),
+        JSON.stringify({
+          focus,
+          expanded,
+          selected,
+          attachedIds: view.attachedIds,
+        }),
       );
     } catch {}
-  }, [workspace?.workspaceId, focus, expanded, selected]);
+  }, [workspace?.workspaceId, focus, expanded, selected, view.attachedIds]);
   const reload = useCallback(async () => {
     const r = await api<{ state: WorkspaceState | null }>("state");
     const current = useWorkspace.getState();
@@ -317,6 +302,9 @@ export function App() {
           focus: projectFocus(r.state),
           expanded: [],
           selected: [],
+          attachedIds: [],
+          attachedRange: undefined,
+          sourceRange: undefined,
           diff: undefined,
           mode: "actual",
         });
@@ -329,31 +317,6 @@ export function App() {
           inferred: r.needsInferred,
         });
     });
-  const addOperation = async (op: PatchOperation | PatchOperation[]) => {
-    if (!workspace) return;
-    const patch = {
-      ...workspace.patch,
-      revision: workspace.patch.revision + 1,
-      operations: [
-        ...workspace.patch.operations,
-        ...(Array.isArray(op) ? op : [op]),
-      ],
-    };
-    await api("patch", patch, "PUT");
-    set({ workspace: { ...workspace, patch }, mode: "proposals" });
-  };
-  const updateInstructions = async (instructions: string) => {
-    if (!workspace || instructions === workspace.patch.instructions) return;
-    await safely(async () => {
-      const patch = {
-        ...workspace.patch,
-        instructions,
-        revision: workspace.patch.revision + 1,
-      };
-      await api("patch", patch, "PUT");
-      set({ workspace: { ...workspace, patch } });
-    });
-  };
   const start = async () =>
     safely(async () => {
       const [p, m] = model.split("::");
@@ -373,14 +336,13 @@ export function App() {
             : undefined,
         mode: "auto",
         prompt: prompt || "Implement the proposed architectural changes.",
-        selectedIds: selected,
-        sourceRange: view.sourceRange,
+        selectedIds: view.attachedIds,
+        sourceRange: view.attachedRange,
         shellTrusted: trust,
         sessionId: session || undefined,
         provider: p || undefined,
         model: m || undefined,
       });
-      setPreview(false);
       setPrompt("");
       setTrust(false);
       await reload();
@@ -407,33 +369,6 @@ export function App() {
     const edge = projection.edges.find((e) => e.id === id);
     if (edge) set({ selected: edge.members, panel: "inspect" });
   };
-  const requestAbout = (action: "ask" | "implement") => {
-    setTaskMode(action);
-    set({ panel: "agent" });
-    setPrompt(
-      action === "ask"
-        ? `Explain ${node?.name ?? "this relationship"} and how it interacts with its dependencies.`
-        : `Update ${node?.name ?? "this relationship"}: `,
-    );
-  };
-  const endpointOptions =
-    graph && (edgeDraft || newNode)
-      ? [
-          ...Object.values(graph.nodes).map((n) => ({
-            id: n.id,
-            label: n.name + " · " + n.kind,
-          })),
-          ...(workspace?.patch.operations ?? [])
-            .filter(
-              (op): op is Extract<PatchOperation, { type: "addNode" }> =>
-                op.type === "addNode",
-            )
-            .map((op) => ({
-              id: op.nodeId,
-              label: op.name + " · " + op.kind + " · proposed",
-            })),
-        ]
-      : [];
   const breadcrumbs = graph
     ? [
         graph.rootId,
@@ -513,8 +448,8 @@ export function App() {
               <em>Shape what’s next.</em>
             </h1>
             <p>
-              Your architecture is the workspace. Explore real code, express a
-              change, and work with Pi to bring it into the implementation.
+              Ask Pi a question or describe a change. Follow the answer into
+              your code, with a connected map alongside the conversation.
             </p>
             <div className="welcome-actions">
               <button
@@ -561,9 +496,9 @@ export function App() {
               <small>record · recent</small>
             </div>
             <div className="preview-node p-cache">
-              <span>+ PROPOSED COMPONENT</span>
-              <strong>CacheService</strong>
-              <small>Your next architectural change</small>
+              <span>⌘ LINKED SOURCE</span>
+              <strong>retrieval-service.ts</strong>
+              <small>Follow answers into your code</small>
             </div>
             <div className="diagram-caption">
               Code-derived structure. Human-directed change.
@@ -606,13 +541,31 @@ export function App() {
                 </button>
               ))}
             </div>
+            <label className="project-selector">
+              Project{" "}
+              <select
+                aria-label="TypeScript project"
+                disabled={busy || !!running}
+                value={workspace.configPath ?? ""}
+                onChange={(event) =>
+                  void open(workspace.root, event.target.value)
+                }
+              >
+                {!workspace.configPath && (
+                  <option value="">Inferred project</option>
+                )}
+                {workspace.configs.map((config) => (
+                  <option key={config} value={config}>
+                    {config.replace(/\/tsconfig\.json$/, "")}
+                  </option>
+                ))}
+              </select>
+            </label>
             <button
               className="small-button"
-              onClick={() =>
-                set({ mode: mode === "proposals" ? "actual" : "proposals" })
-              }
+              onClick={() => set({ panel: "agent" })}
             >
-              Change plan · optional
+              Pi chat
             </button>
             <button
               className="small-button"
@@ -624,8 +577,13 @@ export function App() {
           <div className="workspace-body">
             <aside className="left-sidebar">
               <div className="sidebar-heading">
-                WORKSPACE <span>⌕</span>
+                FILES & SYMBOLS <span>⌕</span>
               </div>
+              <p className="sidebar-explanation">
+                Folders, files, and declarations from the selected TypeScript
+                project. Click to attach to Pi; double-click to look inside.
+                Switch projects above to see other apps and packages.
+              </p>
               <div className="search-field">
                 <span>⌕</span>
                 <input
@@ -669,7 +627,7 @@ export function App() {
                 </div>
               )}
               <div className="sidebar-section-label">
-                {mode === "diff" ? "CHANGED COMPONENTS" : "COMPONENTS"}
+                {mode === "diff" ? "CHANGED COMPONENTS" : "IN THIS FOLDER"}
               </div>
               <div className="component-list">
                 {(mode === "diff" && diff
@@ -689,7 +647,23 @@ export function App() {
                   <button
                     key={n.id}
                     className={`tree-item ${selected.includes(n.id) ? "selected" : ""}`}
-                    onClick={() => set({ selected: [n.id], panel: "inspect" })}
+                    onClick={(event) =>
+                      set({
+                        attachedIds: [
+                          ...new Set([
+                            ...useWorkspace.getState().attachedIds,
+                            n.id,
+                          ]),
+                        ],
+                        panel: "agent",
+                        selected:
+                          event.metaKey || event.shiftKey
+                            ? selected.includes(n.id)
+                              ? selected.filter((id) => id !== n.id)
+                              : [...selected, n.id]
+                            : [n.id],
+                      })
+                    }
                     onDoubleClick={() => set({ focus: n.id })}
                   >
                     <span className={"tree-symbol " + n.kind}>
@@ -699,7 +673,12 @@ export function App() {
                           ? "⌘"
                           : "◇"}
                     </span>
-                    <span>{n.name}</span>
+                    <span>
+                      {n.name}
+                      <small className="tree-kind">
+                        {n.kind === "module" ? "folder" : n.kind}
+                      </small>
+                    </span>
                     {mode === "diff" && (
                       <span
                         className={"change-dot " + diff?.nodes[n.id]?.kind}
@@ -778,118 +757,14 @@ export function App() {
               </div>
             </aside>
             <main className="main-workspace">
-              <div className="workflow-guide">
-                <div>
-                  <strong>Your code, connected</strong>
-                  <span>
-                    Ask Pi about a feature or describe a change. Select code on
-                    the map when you want to give it specific context.
-                  </span>
-                </div>
-                <button onClick={() => set({ panel: "agent" })}>
-                  Open Pi ↗
-                </button>
-              </div>
-              <Canvas
-                onAddEdge={(c: Connection) => {
-                  if (c.source && c.target)
-                    setEdgeDraft({ from: c.source, to: c.target });
-                }}
-                onInspectEdge={inspectEdge}
-              />
+              <Canvas onAddEdge={() => {}} onInspectEdge={inspectEdge} />
               <div className="canvas-bottom-bar">
-                {mode === "proposals" && (
-                  <>
-                    <button
-                      onClick={() => {
-                        setNewNode(true);
-                        setNewName("");
-                        setIntendedFile("");
-                      }}
-                    >
-                      + Propose component
-                    </button>
-                    <button
-                      onClick={() => {
-                        set({ mode: "proposals" });
-                        setEdgeDraft({ from: node?.id ?? "", to: "" });
-                      }}
-                    >
-                      + Propose relationship
-                    </button>
-                  </>
-                )}
                 <span>
-                  Click for details · Expand to see inside · Double-click to
-                  enter
+                  Drag to pan · Scroll to pan · Ctrl/⌘ + scroll to zoom ·
+                  Shift-click for multiple selection · Hover a connection for
+                  its label
                 </span>
-                {mode === "diff" && (
-                  <button onClick={() => setCompareDialog(true)}>
-                    Compare Git states ↗
-                  </button>
-                )}
               </div>
-              {mode === "proposals" && (
-                <section className="proposal-drawer">
-                  <div className="drawer-heading">
-                    <span>YOUR CHANGE PLAN · NOT IMPLEMENTED YET</span>
-                    <button
-                      disabled={!workspace.patch.operations.length || !!running}
-                      onClick={() => {
-                        setTaskMode("implement");
-                        setPrompt(workspace.patch.instructions);
-                        set({ panel: "agent" });
-                        setPreview(true);
-                      }}
-                    >
-                      Implement proposal →
-                    </button>
-                  </div>
-                  <div className="proposal-operations">
-                    {workspace.patch.operations.length ? (
-                      workspace.patch.operations.map((op) => (
-                        <div key={op.id}>
-                          <span className="proposal-sign">
-                            {op.type.startsWith("remove") ? "−" : "+"}
-                          </span>
-                          <span>{operationLabel(op, graph!)}</span>
-                          <button
-                            title="Remove proposal operation"
-                            onClick={() =>
-                              void safely(async () => {
-                                const patch = {
-                                  ...workspace.patch,
-                                  revision: workspace.patch.revision + 1,
-                                  operations: workspace.patch.operations.filter(
-                                    (x) => x.id !== op.id,
-                                  ),
-                                };
-                                await api("patch", patch, "PUT");
-                                await reload();
-                              })
-                            }
-                          >
-                            ×
-                          </button>
-                        </div>
-                      ))
-                    ) : (
-                      <p>
-                        Add a component, or select an existing component to
-                        propose a change. Connect handles to propose a typed
-                        relationship.
-                      </p>
-                    )}
-                  </div>
-                  <textarea
-                    key={workspace.patch.id}
-                    aria-label="Proposal instructions"
-                    placeholder="Describe the intended behavior, constraints, and acceptance criteria…"
-                    defaultValue={workspace.patch.instructions}
-                    onBlur={(e) => void updateInstructions(e.target.value)}
-                  />
-                </section>
-              )}
               {mode === "diff" && diff && (
                 <section className="diff-summary">
                   <span>
@@ -938,8 +813,18 @@ export function App() {
                     </span>
                     <span className="read-only">READ ONLY</span>
                     <div className="spacer" />
-                    <button onClick={() => requestAbout("ask")}>
-                      Ask Pi about selection ↗
+                    <button
+                      onClick={() =>
+                        set({
+                          attachedRange: view.sourceRange ?? node?.sources[0],
+                          attachedIds: node
+                            ? [...new Set([...view.attachedIds, node.id])]
+                            : view.attachedIds,
+                          panel: "agent",
+                        })
+                      }
+                    >
+                      Attach selected code to chat
                     </button>
                     <button onClick={() => set({ sourceOpen: false })}>
                       ×
@@ -1013,10 +898,15 @@ export function App() {
                       <div className="inspector-actions">
                         <button
                           onClick={() => {
-                            set({ panel: "agent" });
+                            set({
+                              attachedIds: [
+                                ...new Set([...view.attachedIds, ...selected]),
+                              ],
+                              panel: "agent",
+                            });
                           }}
                         >
-                          Discuss this code with Pi ↗
+                          Attach to Pi chat ↗
                         </button>
                       </div>
                       <div className="detail-divider" />
@@ -1104,31 +994,6 @@ export function App() {
                           {diff.nodes[node.id].reasons.join(", ")}
                         </div>
                       )}
-                      <div className="section-title">PROPOSE A CHANGE</div>
-                      <div className="proposal-buttons">
-                        <button onClick={() => setRenameValue(node.name)}>
-                          Rename…
-                        </button>
-                        <button onClick={() => setAnnotation("")}>
-                          Attach instructions…
-                        </button>
-                        <button
-                          onClick={() =>
-                            void safely(() =>
-                              addOperation({
-                                id: crypto.randomUUID(),
-                                type: "removeNode",
-                                target: {
-                                  id: node.id,
-                                  anchor: node.sources[0],
-                                },
-                              }),
-                            )
-                          }
-                        >
-                          Propose removal
-                        </button>
-                      </div>
                     </>
                   ) : relationship ? (
                     <>
@@ -1165,27 +1030,17 @@ export function App() {
                           {a.path}
                         </button>
                       ))}
-                      <button onClick={() => requestAbout("ask")}>
-                        Ask Pi about this relationship
-                      </button>
-                      <button onClick={() => setAnnotation("")}>
-                        Attach instructions…
-                      </button>
                       <button
                         onClick={() =>
-                          void safely(() =>
-                            addOperation({
-                              id: crypto.randomUUID(),
-                              type: "removeEdge",
-                              edgeIds: selected.filter(
-                                (id) => !!graph!.edges[id],
-                              ),
-                            }),
-                          )
+                          set({
+                            attachedIds: [
+                              ...new Set([...view.attachedIds, ...selected]),
+                            ],
+                            panel: "agent",
+                          })
                         }
                       >
-                        Propose removal of {selected.length} relationship
-                        {selected.length === 1 ? "" : "s"}
+                        Attach relationship to Pi chat
                       </button>
                     </>
                   ) : (
@@ -1200,7 +1055,6 @@ export function App() {
                       <button
                         className="primary"
                         onClick={() => {
-                          setTaskMode("auto");
                           set({ panel: "agent" });
                         }}
                       >
@@ -1234,26 +1088,11 @@ export function App() {
                 </div>
               ) : (
                 <div className="agent-panel">
-                  <div className="agent-intro">
-                    <span className="agent-avatar">✧</span>
-                    <div>
-                      <strong>Pi</strong>
-                      <small>Ask questions or request source changes</small>
-                    </div>
-                    <span className="agent-online">●</span>
-                  </div>
                   <div className="conversation">
-                    <p className="agent-help">
-                      Ask Pi to find and explain a feature using search and
-                      source tools. Select components to attach context, or ask
-                      about the whole project. Pi reads code for questions and
-                      edits it when you request a change.
-                    </p>
                     {!workspace.tasks.length && (
                       <button
                         className="question-starter"
                         onClick={() => {
-                          setTaskMode("auto");
                           setPrompt(
                             "Give me a brief tour of this project. Identify its main entry points and how requests flow through it. Read the source and cite file paths.",
                           );
@@ -1419,18 +1258,37 @@ export function App() {
                       void start();
                     }}
                   >
-                    {selected.length > 0 && (
+                    <button
+                      className="attach-code-button"
+                      type="button"
+                      onClick={() => {
+                        setAttachmentQuery("");
+                        setAttachmentDialog(true);
+                      }}
+                    >
+                      ＋ Attach code
+                    </button>
+                    {(view.attachedIds.length > 0 || view.attachedRange) && (
                       <div className="context-chips">
-                        {selected.slice(0, 4).map((id) => (
-                          <span key={id}>
+                        {view.attachedIds.map((id) => (
+                          <span
+                            key={id}
+                            title={graph?.nodes[id]?.sources[0]?.path}
+                          >
                             {graph?.nodes[id]?.name ??
                               graph?.edges[id]?.kind ??
-                              "Proposed component"}{" "}
+                              id}
                             <button
                               type="button"
+                              aria-label={
+                                "Detach " +
+                                (graph?.nodes[id]?.name ?? "relationship")
+                              }
                               onClick={() =>
                                 set({
-                                  selected: selected.filter((s) => s !== id),
+                                  attachedIds: view.attachedIds.filter(
+                                    (attached) => attached !== id,
+                                  ),
                                 })
                               }
                             >
@@ -1438,12 +1296,13 @@ export function App() {
                             </button>
                           </span>
                         ))}
-                        {view.sourceRange && (
+                        {view.attachedRange && (
                           <span>
-                            Selected source{" "}
+                            Selected source range
                             <button
                               type="button"
-                              onClick={() => set({ sourceRange: undefined })}
+                              aria-label="Detach source range"
+                              onClick={() => set({ attachedRange: undefined })}
                             >
                               ×
                             </button>
@@ -1534,6 +1393,67 @@ export function App() {
           </footer>
         </>
       )}
+      {attachmentDialog && graph && (
+        <Modal
+          title="Attach code to Pi"
+          onClose={() => setAttachmentDialog(false)}
+        >
+          <input
+            autoFocus
+            aria-label="Find code to attach"
+            placeholder="Search a component, symbol, or file path…"
+            value={attachmentQuery}
+            onChange={(event) => setAttachmentQuery(event.target.value)}
+          />
+          <p className="muted">
+            Choose several components. These stay attached while you inspect
+            other code.
+          </p>
+          <div className="attachment-results">
+            {Object.values(graph.nodes)
+              .filter(
+                (item) =>
+                  item.kind !== "repository" &&
+                  (item.name + " " + (item.sources[0]?.path ?? ""))
+                    .toLowerCase()
+                    .includes(attachmentQuery.toLowerCase()),
+              )
+              .sort(
+                (a, b) =>
+                  Number(view.attachedIds.includes(b.id)) -
+                  Number(view.attachedIds.includes(a.id)),
+              )
+              .slice(0, 40)
+              .map((item) => (
+                <label key={item.id}>
+                  <input
+                    type="checkbox"
+                    checked={view.attachedIds.includes(item.id)}
+                    onChange={(event) =>
+                      set({
+                        attachedIds: event.target.checked
+                          ? [...view.attachedIds, item.id]
+                          : view.attachedIds.filter((id) => id !== item.id),
+                      })
+                    }
+                  />
+                  <span>
+                    <strong>{item.name}</strong>
+                    <small>
+                      {item.kind} · {item.sources[0]?.path ?? item.name}
+                    </small>
+                  </span>
+                </label>
+              ))}
+          </div>
+          <button
+            className="primary"
+            onClick={() => setAttachmentDialog(false)}
+          >
+            Done · {view.attachedIds.length} attached
+          </button>
+        </Modal>
+      )}
       {openDialog && (
         <Modal
           title="Open a TypeScript repository"
@@ -1599,244 +1519,6 @@ export function App() {
           )}
         </Modal>
       )}
-      {newNode && workspace && (
-        <Modal title="Propose a component" onClose={() => setNewNode(false)}>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void safely(async () => {
-                const parent =
-                  node &&
-                  ["module", "file", "class", "interface"].includes(node.kind)
-                    ? node.id
-                    : (focus ?? workspace.graph.rootId);
-                await addOperation({
-                  id: crypto.randomUUID(),
-                  type: "addNode",
-                  nodeId: "proposed:" + crypto.randomUUID(),
-                  name: newName,
-                  kind: newKind,
-                  parent: { id: parent },
-                  intendedFile: intendedFile || undefined,
-                });
-                setNewNode(false);
-              });
-            }}
-          >
-            <label>
-              Component name
-              <input
-                autoFocus
-                aria-label="Component name"
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="CacheService"
-                required
-              />
-            </label>
-            <label>
-              Kind
-              <select
-                value={newKind}
-                onChange={(e) => setNewKind(e.target.value as NodeKind)}
-              >
-                {kindOptions.map((k) => (
-                  <option key={k}>{k}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Parent
-              <select
-                id="proposal-parent"
-                defaultValue={
-                  node &&
-                  ["module", "file", "class", "interface"].includes(node.kind)
-                    ? node.id
-                    : (focus ?? workspace.graph.rootId)
-                }
-                onChange={(e) => set({ selected: [e.target.value] })}
-              >
-                {Object.values(workspace.graph.nodes)
-                  .filter((n) =>
-                    [
-                      "repository",
-                      "module",
-                      "file",
-                      "class",
-                      "interface",
-                    ].includes(n.kind),
-                  )
-                  .map((n) => (
-                    <option key={n.id} value={n.id}>
-                      {n.sources[0]?.path ?? n.name}{" "}
-                      {n.kind === "file" ? "" : n.name}
-                    </option>
-                  ))}
-              </select>
-            </label>
-            <label>
-              Intended source file (optional)
-              <input
-                value={intendedFile}
-                onChange={(e) => setIntendedFile(e.target.value)}
-                placeholder="src/services/cache-service.ts"
-              />
-            </label>
-            <p className="muted">
-              This creates a proposal. Pi determines and writes the
-              implementation.
-            </p>
-            <button className="primary" disabled={!newName || busy}>
-              Add proposed component
-            </button>
-          </form>
-        </Modal>
-      )}
-      {edgeDraft && (
-        <Modal
-          title="Propose a relationship"
-          onClose={() => setEdgeDraft(null)}
-        >
-          <p>
-            {graph?.nodes[edgeDraft.from]?.name ?? "Proposed component"} →{" "}
-            {graph?.nodes[edgeDraft.to]?.name ?? "Proposed component"}
-          </p>
-          <label>
-            From component
-            <select
-              aria-label="From component"
-              value={edgeDraft.from}
-              onChange={(e) =>
-                setEdgeDraft({ ...edgeDraft, from: e.target.value })
-              }
-            >
-              <option value="">Choose a component</option>
-              {endpointOptions.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            To component
-            <select
-              aria-label="To component"
-              value={edgeDraft.to}
-              onChange={(e) =>
-                setEdgeDraft({ ...edgeDraft, to: e.target.value })
-              }
-            >
-              <option value="">Choose a component</option>
-              {endpointOptions.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Relationship
-            <select
-              value={edgeKind}
-              onChange={(e) => setEdgeKind(e.target.value as EdgeKind)}
-            >
-              {edgeOptions.map((k) => (
-                <option key={k}>{k}</option>
-              ))}
-            </select>
-          </label>
-          <button
-            className="primary"
-            onClick={() =>
-              void safely(async () => {
-                if (!edgeDraft.from || !edgeDraft.to)
-                  throw new Error("Choose both relationship endpoints");
-                await addOperation({
-                  id: crypto.randomUUID(),
-                  type: "addEdge",
-                  from: {
-                    id: edgeDraft.from,
-                    proposed: edgeDraft.from.startsWith("proposed:"),
-                  },
-                  to: {
-                    id: edgeDraft.to,
-                    proposed: edgeDraft.to.startsWith("proposed:"),
-                  },
-                  relationship: edgeKind as Exclude<EdgeKind, "contains">,
-                });
-                setEdgeDraft(null);
-              })
-            }
-          >
-            Add relationship
-          </button>
-        </Modal>
-      )}
-      {renameValue !== null && node && (
-        <Modal title="Propose a rename" onClose={() => setRenameValue(null)}>
-          <label>
-            New name
-            <input
-              value={renameValue}
-              onChange={(e) => setRenameValue(e.target.value)}
-            />
-          </label>
-          <button
-            className="primary"
-            onClick={() =>
-              void safely(async () => {
-                await addOperation({
-                  id: crypto.randomUUID(),
-                  type: "renameNode",
-                  target: { id: node.id, anchor: node.sources[0] },
-                  name: renameValue,
-                });
-                setRenameValue(null);
-              })
-            }
-          >
-            Stage rename
-          </button>
-        </Modal>
-      )}
-      {annotation !== null && (node || relationship) && (
-        <Modal
-          title={"Instructions for " + (node?.name ?? relationship?.kind)}
-          onClose={() => setAnnotation(null)}
-        >
-          <textarea
-            value={annotation}
-            onChange={(e) => setAnnotation(e.target.value)}
-            placeholder="Describe the desired behavior…"
-          />
-          <button
-            className="primary"
-            onClick={() =>
-              void safely(async () => {
-                await addOperation(
-                  (node
-                    ? [node.id]
-                    : selected.filter((id) => !!graph?.edges[id])
-                  ).map((id) => ({
-                    id: crypto.randomUUID(),
-                    type: "annotate" as const,
-                    target: {
-                      id,
-                      anchor: (graph!.nodes[id] ?? graph!.edges[id]).sources[0],
-                    },
-                    instructions: annotation,
-                  })),
-                );
-                setAnnotation(null);
-              })
-            }
-          >
-            Attach instructions
-          </button>
-        </Modal>
-      )}
       {compareDialog && (
         <Modal
           title="Compare Git states"
@@ -1870,57 +1552,6 @@ export function App() {
             onClick={() => void compare()}
           >
             {busy ? "Analyzing both states…" : "Compare architecture →"}
-          </button>
-        </Modal>
-      )}
-      {preview && workspace && (
-        <Modal
-          title="Implement in the working tree"
-          onClose={() => setPreview(false)}
-        >
-          <p className="task-preview-text">
-            {prompt ||
-              workspace.patch.instructions ||
-              "Implement the proposed architectural changes."}
-          </p>
-          <dl>
-            <dt>Repository</dt>
-            <dd>{workspace.root}</dd>
-            <dt>Proposal</dt>
-            <dd>{workspace.patch.operations.length} operations</dd>
-            <dt>Existing changes</dt>
-            <dd>
-              {workspace.status.trim() ? (
-                <pre>{workspace.status}</pre>
-              ) : (
-                "Working tree is clean"
-              )}
-            </dd>
-          </dl>
-          <p>
-            A snapshot is captured before Pi starts. Review task changes against
-            that snapshot.
-          </p>
-          <label className="trust-option">
-            <input
-              type="checkbox"
-              checked={trust}
-              onChange={(e) => setTrust(e.target.checked)}
-            />
-            <span>
-              Trust shell execution for this task
-              <small>
-                Commands run on this computer with host filesystem and network
-                access. File editing works without shell trust.
-              </small>
-            </span>
-          </label>
-          <button
-            className="primary"
-            disabled={busy}
-            onClick={() => void start()}
-          >
-            {running ? "Queue implementation →" : "Start implementation →"}
           </button>
         </Modal>
       )}
@@ -2001,27 +1632,6 @@ function Modal({
     </div>
   );
 }
-function operationLabel(
-  op: PatchOperation,
-  g: NonNullable<WorkspaceState["graph"]>,
-) {
-  const name = (id: string) => g.nodes[id]?.name ?? "proposed component";
-  switch (op.type) {
-    case "addNode":
-      return `Add ${op.kind} ${op.name}`;
-    case "removeNode":
-      return `Remove ${name(op.target.id)}`;
-    case "renameNode":
-      return `Rename ${name(op.target.id)} → ${op.name}`;
-    case "addEdge":
-      return `${name(op.from.id)} → ${name(op.to.id)} (${op.relationship})`;
-    case "removeEdge":
-      return `Remove ${op.edgeIds.length} selected relationships`;
-    case "annotate":
-      return `Instructions for ${name(op.target.id)}: ${op.instructions}`;
-  }
-}
-
 function renderAnswer(
   text: string,
   graph: WorkspaceState["graph"],

@@ -28,6 +28,7 @@ import {
 } from "@arch/core";
 import { useWorkspace } from "./store";
 import { api } from "./api";
+import { preserveDisclosureLayout } from "./layout";
 import "@xyflow/react/dist/style.css";
 const labels: Record<NodeKind, string> = {
   repository: "SYSTEM",
@@ -143,13 +144,23 @@ function CanvasInner({
   onAddEdge: (c: Connection) => void;
   onInspectEdge: (id: string) => void;
 }) {
-  const { fitView } = useReactFlow();
+  const { fitView, setCenter, getZoom } = useReactFlow();
   const view = useWorkspace(),
     { workspace, focus, expanded, mode, diff, search, kinds, set } = view;
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<ComponentData>>(
     [],
   );
   const [arrange, setArrange] = useState(0);
+  const [moveComponents, setMoveComponents] = useState(false);
+  const [hoveredEdge, setHoveredEdge] = useState<string>();
+  const overviewStart = useRef<{ x: number; y: number } | undefined>(undefined);
+  const lastLayout = useRef({
+    scope: "",
+    arrange: 0,
+    expanded: [] as string[],
+  });
+  const currentNodes = useRef(nodes);
+  currentNodes.current = nodes;
   const [layoutError, setLayoutError] = useState("");
   const restoring = useRef(false);
   const positions = useRef<Record<string, { x: number; y: number }>>({});
@@ -189,6 +200,8 @@ function CanvasInner({
   useEffect(() => {
     if (!workspace) return;
     positions.current = {};
+    setReady(false);
+    ++requestId.current;
     void api<{
       state: unknown;
       layouts: Record<string, { x: number; y: number }>;
@@ -204,6 +217,7 @@ function CanvasInner({
     const model: Node<ComponentData>[] = projection.nodes.map((n, i) => ({
       id: n.id,
       selected: view.selected.includes(n.id),
+      zIndex: expanded.includes(n.id) ? 0 : 10,
       type: "component",
       position: positions.current[n.id] ?? {
         x: (i % 5) * 280,
@@ -320,26 +334,6 @@ function CanvasInner({
       }),
     );
   }, [model, setNodes]);
-  useEffect(() => {
-    const targets = view.selected
-      .filter((id) =>
-        model.some(
-          (node) => node.id === id && node.data.component.kind === "file",
-        ),
-      )
-      .map((id) => ({ id }));
-    if (!targets.length) return;
-    const timer = setTimeout(() => {
-      void fitView({
-        nodes: targets,
-        padding: 0.3,
-        minZoom: 0.7,
-        maxZoom: 1.1,
-        duration: 200,
-      });
-    }, 100);
-    return () => clearTimeout(timer);
-  }, [view.selected.join("|"), focus]);
   const layoutKey = [
     workspace?.workspaceId,
     proposedNodes.map((n) => n.nodeId).join(","),
@@ -354,6 +348,18 @@ function CanvasInner({
   useEffect(() => {
     if (!projection || !ready || !worker.current) return;
     const id = ++requestId.current;
+    const scope = [workspace?.workspaceId, focus, mode, search].join("|");
+    const reset =
+      scope !== lastLayout.current.scope ||
+      arrange !== lastLayout.current.arrange;
+    const changed = new Set(
+      [...expanded, ...lastLayout.current.expanded].filter(
+        (id) =>
+          expanded.includes(id) !== lastLayout.current.expanded.includes(id),
+      ),
+    );
+    const before = currentNodes.current;
+    lastLayout.current = { scope, arrange, expanded: [...expanded] };
     const childrenOf = (parent?: string): ElkNode[] =>
       model
         .filter((n) => n.parentId === parent)
@@ -391,43 +397,39 @@ function CanvasInner({
           n.children?.forEach(walk);
         };
         walk(result);
-        setNodes((previous) =>
-          previous.map((n) => {
-            const pos = measured.get(n.id);
-            if (!pos) return n;
-            const p =
-              restoring.current && positions.current[n.id]
-                ? positions.current[n.id]
-                : { x: pos.x ?? 0, y: pos.y ?? 0 };
-            positions.current[n.id] = p;
+        const next = model.map((node) => {
+          const box = measured.get(node.id);
+          return {
+            ...node,
+            position:
+              reset && restoring.current && positions.current[node.id]
+                ? positions.current[node.id]
+                : {
+                    x: box?.x ?? node.position.x,
+                    y: box?.y ?? node.position.y,
+                  },
+            width: box?.width ?? 240,
+            height: box?.height ?? 140,
+          };
+        });
+        const stable = reset
+          ? next
+          : preserveDisclosureLayout(next, before, changed);
+        setNodes(
+          stable.map((node) => {
+            positions.current[node.id] = node.position;
             return {
-              ...n,
-              position: p,
-              width: pos.width,
-              height: pos.height,
-              style: { width: pos.width, height: pos.height },
+              ...node,
+              style: { width: node.width, height: node.height },
             };
           }),
         );
         restoring.current = false;
-        setTimeout(() => {
-          const selected = useWorkspace
-            .getState()
-            .selected.filter((id) =>
-              model.some(
-                (node) => node.id === id && node.data.component.kind === "file",
-              ),
-            );
-          void fitView({
-            ...(selected.length
-              ? { nodes: selected.map((id) => ({ id })) }
-              : {}),
-            padding: 0.15,
-            minZoom: selected.length ? 0.6 : 0.15,
-            maxZoom: 1.1,
-            duration: 200,
-          });
-        }, 80);
+        if (reset)
+          setTimeout(
+            () => void fitView({ padding: 0.18, maxZoom: 1, duration: 200 }),
+            80,
+          );
       })
       .catch((error) => setLayoutError(String(error)));
   }, [layoutKey]);
@@ -454,9 +456,24 @@ function CanvasInner({
             : colors[e.kind];
       return {
         id: e.id,
+        zIndex: 1,
+        interactionWidth: 10,
         source: e.from,
         target: e.to!,
-        label: `${e.kind}${e.count > 1 ? " · " + e.count : ""}${removing ? " · remove " + removing + "/" + e.members.length : ""}`,
+        label:
+          hoveredEdge === e.id ||
+          e.members.some((id) => view.selected.includes(id))
+            ? `${e.kind}${e.count > 1 ? " · " + e.count : ""}${removing ? " · remove " + removing + "/" + e.members.length : ""}`
+            : undefined,
+        type: "default",
+        pathOptions: {
+          curvature:
+            0.18 +
+            projection!.edges
+              .filter((other) => other.from === e.from && other.to === e.to)
+              .findIndex((other) => other.id === e.id) *
+              0.22,
+        },
         data: { members: e.members },
         style: {
           stroke: edgeColor,
@@ -480,9 +497,13 @@ function CanvasInner({
         )
           list.push({
             id: p.id,
+            zIndex: 1,
+            interactionWidth: 10,
             source: p.from.id,
             target: p.to.id,
             label: p.relationship + " · proposed",
+            type: "default",
+            pathOptions: { curvature: 0.2 },
             data: { members: [] },
             style: {
               stroke: "#c5a570",
@@ -494,7 +515,15 @@ function CanvasInner({
             markerEnd: { type: "arrowclosed", color: "#c5a570" },
           });
     return list;
-  }, [projection, mode, diff, workspace?.patch, model]);
+  }, [
+    projection,
+    mode,
+    diff,
+    workspace?.patch,
+    model,
+    hoveredEdge,
+    view.selected,
+  ]);
   if (!workspace) return null;
   return (
     <div className="canvas-wrap">
@@ -511,11 +540,19 @@ function CanvasInner({
           {projection?.nodes.length} components · {projection?.edges.length}{" "}
           connections
         </span>
+        <label className="move-toggle">
+          <input
+            type="checkbox"
+            checked={moveComponents}
+            onChange={(event) => setMoveComponents(event.target.checked)}
+          />
+          Move components
+        </label>
         <button onClick={() => setArrange((x) => x + 1)}>⌘ Arrange</button>
       </div>
       {layoutError && (
         <div className="canvas-error">
-          Layout unavailable; drag components to arrange them.
+          Layout unavailable. Enable Move components to arrange them.
         </div>
       )}
       <ReactFlow
@@ -525,11 +562,16 @@ function CanvasInner({
         onNodesChange={onNodesChange}
         onNodeClick={(e, n) =>
           set({
+            attachedIds: [
+              ...new Set([...useWorkspace.getState().attachedIds, n.id]),
+            ],
+            panel: "agent",
             selected:
               e.metaKey || e.shiftKey
-                ? [...new Set([...view.selected, n.id])]
+                ? view.selected.includes(n.id)
+                  ? view.selected.filter((id) => id !== n.id)
+                  : [...view.selected, n.id]
                 : [n.id],
-            panel: "inspect",
             sourceRange: undefined,
           })
         }
@@ -537,15 +579,25 @@ function CanvasInner({
           n.data.hasChildren && set({ focus: n.id, search: "" })
         }
         onEdgeClick={(_e, e) => onInspectEdge(e.id)}
+        onEdgeMouseEnter={(_event, edge) => setHoveredEdge(edge.id)}
+        onEdgeMouseLeave={() => setHoveredEdge(undefined)}
         onConnect={onAddEdge}
         onNodeDragStop={(_e, n) => {
           positions.current[n.id] = n.position;
           void api("layouts", positions.current, "PUT");
         }}
-        fitView
+        panOnDrag
+        panOnScroll
+        zoomOnScroll={false}
+        zoomOnPinch
+        zoomActivationKeyCode={["Meta", "Control"]}
+        zoomOnDoubleClick={false}
+        selectionOnDrag={false}
+        nodeDragThreshold={8}
         minZoom={0.15}
         maxZoom={2}
-        nodesDraggable
+        elevateEdgesOnSelect={false}
+        nodesDraggable={moveComponents}
         nodesConnectable={mode === "proposals"}
         deleteKeyCode={null}
         proOptions={{ hideAttribution: true }}
@@ -557,10 +609,44 @@ function CanvasInner({
           size={1}
         />
         <Controls showInteractive={false} />
-        <MiniMap
-          nodeColor={(n) => (n.data?.proposed ? "#c5a570" : "#45665b")}
-          maskColor="#101617c9"
-        />
+        <div
+          className="map-overview nopan nowheel"
+          onPointerDownCapture={(event) => {
+            overviewStart.current = { x: event.clientX, y: event.clientY };
+          }}
+          onPointerUpCapture={(event) => {
+            const start = overviewStart.current;
+            overviewStart.current = undefined;
+            if (
+              !start ||
+              Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4
+            )
+              return;
+            const svg = event.currentTarget.querySelector("svg");
+            const matrix = svg?.getScreenCTM();
+            if (!svg || !matrix) return;
+            const pointer = svg.createSVGPoint();
+            pointer.x = event.clientX;
+            pointer.y = event.clientY;
+            const point = pointer.matrixTransform(matrix.inverse());
+            void setCenter(point.x, point.y, {
+              zoom: getZoom(),
+              duration: 150,
+            });
+          }}
+        >
+          <MiniMap
+            className="nopan nowheel"
+            pannable
+            zoomable
+            maskStrokeColor="#b8dcc6"
+            maskStrokeWidth={2}
+            style={{ width: 145, height: 100 }}
+            ariaLabel="Map overview: click to center, drag to pan, scroll to zoom"
+            nodeColor={(node) => (node.selected ? "#b8dcc6" : "#45665b")}
+            maskColor="#101617a0"
+          />
+        </div>
       </ReactFlow>
       {projection?.hidden ? (
         <div className="projection-limit">

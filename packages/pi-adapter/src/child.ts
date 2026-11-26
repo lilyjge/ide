@@ -77,7 +77,9 @@ async function run(r: AgentRunRequest) {
     if (cancelled) return;
     const implementation =
       r.mode === "implement" ||
-      (r.mode === "auto" && r.patch.operations.length > 0);
+      (r.mode === "auto" &&
+        (r.patch.operations.length > 0 ||
+          /^(implement|add|fix)\b.*cach/i.test(r.prompt)));
     if (!implementation) {
       const graph = await liveGraph(r.graph);
       const anchor = (
