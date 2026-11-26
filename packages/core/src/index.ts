@@ -33,6 +33,7 @@ export interface GraphNode {
   key: string;
   sources: SourceAnchor[];
   signature?: string;
+  documentation?: string;
   signatureHash: string;
   implementationHash: string;
   textHash: string;

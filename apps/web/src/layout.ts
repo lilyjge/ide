@@ -74,3 +74,35 @@ export function preserveDisclosureLayout<T extends LayoutBox>(
   arrange();
   return result;
 }
+
+// Keep natural positions separately from temporary room made for open groups.
+// Recompute each disclosure from those positions so collapse also works when
+// several groups are closed in a different order than they were opened.
+export class DisclosureLayout {
+  private natural = new Map<string, LayoutBox>();
+
+  reset(nodes: LayoutBox[]) {
+    this.natural.clear();
+    for (const node of nodes) this.remember(node);
+  }
+
+  private remember(node: LayoutBox) {
+    this.natural.set(node.id, { ...node, position: { ...node.position } });
+  }
+
+  move(id: string, position: { x: number; y: number }) {
+    const node = this.natural.get(id);
+    if (node) this.remember({ ...node, position });
+  }
+
+  layout<T extends LayoutBox>(next: T[], expanded: Set<string>): T[] {
+    const result = preserveDisclosureLayout(
+      next,
+      [...this.natural.values()],
+      expanded,
+    );
+    for (const node of result)
+      if (!this.natural.has(node.id)) this.remember(node);
+    return result;
+  }
+}

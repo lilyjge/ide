@@ -10,7 +10,7 @@ import {
   type NodeKind,
   type Diagnostic,
 } from "@arch/core";
-export const ANALYZER_VERSION = "typescript-6.0.3/extractor-2";
+export const ANALYZER_VERSION = "typescript-6.0.3/extractor-3";
 const supported = /\.(?:[cm]?ts|tsx)$/;
 const slash = (p: string) => p.replaceAll("\\", "/");
 function globMatch(file: string, pattern: string) {
@@ -288,6 +288,46 @@ export class TypeScriptAnalyzer {
       this.tokenCache.set(s, out);
       return out;
     };
+    const cleanComment = (text: string) =>
+      text
+        .replace(/^\s*\/\*+|\*\/\s*$/g, "")
+        .split("\n")
+        .map((line) => line.replace(/^\s*(?:\*|\/\/) ?/, ""))
+        .join("\n")
+        .replace(/^\s*@(?:fileoverview|file|module)\b\s*/, "")
+        .trim();
+    const usableComment = (text: string) =>
+      text &&
+      !/(?:@license|@copyright|copyright|SPDX-License|@ts-|eslint-|<reference|@generated)/i.test(
+        text,
+      );
+    const documentation = (
+      node: ts.Node,
+      sf: ts.SourceFile,
+    ): string | undefined => {
+      const docs = ts
+        .getJSDocCommentsAndTags(node)
+        .filter(ts.isJSDoc)
+        .map((doc) => ts.getTextOfJSDocComment(doc.comment)?.trim())
+        .filter((text): text is string => !!text && !!usableComment(text));
+      if (docs.length) return docs.join("\n\n").slice(0, 2000);
+      // Variable-bound functions carry their leading comments on the statement.
+      let owner = node;
+      while (
+        owner.parent &&
+        (ts.isVariableDeclaration(owner) ||
+          ts.isVariableDeclarationList(owner) ||
+          ts.isArrowFunction(owner) ||
+          ts.isFunctionExpression(owner))
+      )
+        owner = owner.parent;
+      const ranges =
+        ts.getLeadingCommentRanges(sf.text, owner.getFullStart()) ?? [];
+      const comments = ranges
+        .map((range) => cleanComment(sf.text.slice(range.pos, range.end)))
+        .filter((text) => usableComment(text) && !text.startsWith("@"));
+      return comments.length ? comments.join("\n").slice(0, 2000) : undefined;
+    };
     const fileId = (f: string) => workspaceId + ":file:" + hash(f);
     const directory = (dir: string): string => {
       if (dir === "." || !dir) return rootId;
@@ -350,6 +390,23 @@ export class TypeScriptAnalyzer {
           path.basename(filename),
           directory(path.posix.dirname(filename)),
         );
+      // File documentation must be a header, not the first declaration's JSDoc.
+      const header = (ts.getLeadingCommentRanges(sf.text, 0) ?? [])
+        .filter((range) => {
+          const text = sf.text.slice(range.pos, range.end);
+          const next =
+            (ts.getLeadingCommentRanges(sf.text, range.end) ?? [])[0]?.pos ??
+            sf.statements[0]?.getStart(sf) ??
+            sf.end;
+          return (
+            /@(?:fileoverview|file|module)\b/.test(text) ||
+            /\n\s*\n/.test(sf.text.slice(range.end, next))
+          );
+        })
+        .map((range) => cleanComment(sf.text.slice(range.pos, range.end)))
+        .filter(usableComment);
+      if (header.length)
+        file.documentation = header.join("\n\n").slice(0, 2000);
       file.key = workspaceId + ":file:" + filename;
       file.sources = [anchor(sf)];
       file.textHash = hash(sf.text);
@@ -417,6 +474,7 @@ export class TypeScriptAnalyzer {
             name;
           const key = workspaceId + ":symbol:" + hash(canonicalKey),
             n = create(key, kind, name, parent);
+          n.documentation ??= documentation(node, sf);
           n.key = canonicalKey;
           owner = key;
           declarations.set(node, key);

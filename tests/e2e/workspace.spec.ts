@@ -151,6 +151,27 @@ test("navigate code, attach multiple components, implement through one chat and 
     await expect(
       page.getByRole("button", { name: "Expand services", exact: true }),
     ).toBeVisible();
+    const siblingPositions = () =>
+      page
+        .locator(".react-flow__node")
+        .evaluateAll((elements) =>
+          Object.fromEntries(
+            elements.map((element) => [
+              element.getAttribute("data-id"),
+              (element as HTMLElement).style.transform,
+            ]),
+          ),
+        );
+    const beforeServiceExpansion = await siblingPositions();
+    await page
+      .getByRole("button", { name: "Expand services", exact: true })
+      .click();
+    await page.waitForTimeout(350);
+    await page
+      .getByRole("button", { name: "Collapse services", exact: true })
+      .click();
+    await page.waitForTimeout(350);
+    expect(await siblingPositions()).toEqual(beforeServiceExpansion);
     await page
       .getByRole("button", { name: "Expand services", exact: true })
       .click();
@@ -173,6 +194,14 @@ test("navigate code, attach multiple components, implement through one chat and 
         exact: true,
       }),
     ).toBeVisible();
+    await expect(
+      page
+        .locator(".react-flow__node")
+        .filter({
+          has: page.locator(".node-title", { hasText: /^RetrievalService$/ }),
+        })
+        .locator(".node-caption"),
+    ).toHaveText("Retrieves provider results and records normalized queries.");
     await page
       .getByRole("button", { name: "Expand RetrievalService", exact: true })
       .click();
@@ -181,6 +210,10 @@ test("navigate code, attach multiple components, implement through one chat and 
     await page
       .locator(".react-flow__node")
       .filter({ has: page.locator(".node-title", { hasText: /^retrieve$/ }) })
+      .click();
+    await expect(page.locator(".context-chips")).toHaveCount(0);
+    await page
+      .getByRole("button", { name: "Add retrieve to chat", exact: true })
       .click();
     await expect(page.locator(".context-chips")).toContainText("retrieve");
     await page
@@ -213,6 +246,15 @@ test("navigate code, attach multiple components, implement through one chat and 
         has: page.locator(".node-title", { hasText: /^RetrievalService$/ }),
       })
       .locator(".node-title")
+      .click();
+    await expect(page.locator(".context-chips")).not.toContainText(
+      "RetrievalService",
+    );
+    await page
+      .getByRole("button", {
+        name: "Add RetrievalService to chat",
+        exact: true,
+      })
       .click();
     await expect(page.locator(".context-chips")).toContainText(
       "RetrievalService",

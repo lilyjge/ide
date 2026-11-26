@@ -581,8 +581,9 @@ export function App() {
               </div>
               <p className="sidebar-explanation">
                 Folders, files, and declarations from the selected TypeScript
-                project. Click to attach to Pi; double-click to look inside.
-                Switch projects above to see other apps and packages.
+                project. Click to inspect; use ＋ on a component to add it to
+                chat. Double-click to look inside. Switch projects above to see
+                other apps and packages.
               </p>
               <div className="search-field">
                 <span>⌕</span>
@@ -649,13 +650,6 @@ export function App() {
                     className={`tree-item ${selected.includes(n.id) ? "selected" : ""}`}
                     onClick={(event) =>
                       set({
-                        attachedIds: [
-                          ...new Set([
-                            ...useWorkspace.getState().attachedIds,
-                            n.id,
-                          ]),
-                        ],
-                        panel: "agent",
                         selected:
                           event.metaKey || event.shiftKey
                             ? selected.includes(n.id)
@@ -884,6 +878,11 @@ export function App() {
                         <span className="evidence-badge">CODE-DERIVED</span>
                       </div>
                       <h2>{node.name}</h2>
+                      {node.documentation && (
+                        <p className="code-documentation">
+                          {node.documentation}
+                        </p>
+                      )}
                       {node.sources[0] && (
                         <button
                           className="source-link"

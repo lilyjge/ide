@@ -1888,3 +1888,19 @@ dd pre {
 .canvas-error {
   right: 180px;
 }
+
+.node-caption[data-documentation] {
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.5;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.code-documentation {
+  white-space: pre-wrap;
+  color: #acbbb1;
+  font-size: 12px;
+  line-height: 1.6;
+}

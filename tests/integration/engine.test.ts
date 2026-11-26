@@ -83,6 +83,66 @@ describe("source-derived architecture", () => {
       }
     expect(g.diagnostics).toEqual([]);
   });
+  it("extracts source comments for files, declarations and variable-bound functions", async () => {
+    const { repo, store } = await fixture();
+    await fs.writeFile(
+      path.join(repo, "src/documented.ts"),
+      `/** @fileoverview Utilities for retrieving cached queries. */
+
+/** Retrieves matching records.
+ * @param query Search text, never a component description.
+ */
+export function documented(query: string) { return query; }
+// Normalizes queries before lookup.
+export const normalized = (query: string) => query.trim();
+/** Stores retrieved records. */
+export class DocumentedStore {
+  /** Invalidates all cached records. */
+  clear() {}
+}
+// SPDX-License-Identifier: MIT
+export function undocumented() {}
+`,
+    );
+    const graph = analyzeSnapshot(
+      repo,
+      await store.capture(repo, "tsconfig.json"),
+      "comments",
+    );
+    const nodes = Object.values(graph.nodes);
+    expect(nodes.find((n) => n.name === "documented.ts")?.documentation).toBe(
+      "Utilities for retrieving cached queries.",
+    );
+    expect(nodes.find((n) => n.name === "documented")?.documentation).toBe(
+      "Retrieves matching records.",
+    );
+    expect(nodes.find((n) => n.name === "normalized")?.documentation).toBe(
+      "Normalizes queries before lookup.",
+    );
+    expect(nodes.find((n) => n.name === "DocumentedStore")?.documentation).toBe(
+      "Stores retrieved records.",
+    );
+    expect(nodes.find((n) => n.name === "clear")?.documentation).toBe(
+      "Invalidates all cached records.",
+    );
+    expect(
+      nodes.find((n) => n.name === "undocumented")?.documentation,
+    ).toBeUndefined();
+    // A declaration's comment must not be attributed to its containing file.
+    await fs.writeFile(
+      path.join(repo, "src/documented.ts"),
+      "/** Declares a single function. */\nexport function single() {}\n",
+    );
+    const second = analyzeSnapshot(
+      repo,
+      await store.capture(repo, "tsconfig.json"),
+      "comments",
+    );
+    expect(
+      Object.values(second.nodes).find((n) => n.name === "documented.ts")
+        ?.documentation,
+    ).toBeUndefined();
+  });
   it("preserves identity through body edits and detects implementation-only and textual changes", async () => {
     const { repo, store } = await fixture();
     const a = await store.capture(repo, "tsconfig.json"),

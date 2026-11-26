@@ -28,7 +28,7 @@ import {
 } from "@arch/core";
 import { useWorkspace } from "./store";
 import { api } from "./api";
-import { preserveDisclosureLayout } from "./layout";
+import { DisclosureLayout } from "./layout";
 import "@xyflow/react/dist/style.css";
 const labels: Record<NodeKind, string> = {
   repository: "SYSTEM",
@@ -105,12 +105,15 @@ export const ComponentNode = memo(function ComponentNode({
         {n.name}
       </div>
       {!expanded && (
-        <div className="node-caption">
-          {hasChildren
-            ? "Explore components"
-            : n.signature?.split("\n")[0] ||
-              n.sources[0]?.path ||
-              "External boundary"}
+        <div
+          className="node-caption"
+          title={n.documentation}
+          data-documentation={n.documentation ? "true" : undefined}
+        >
+          {n.documentation ||
+            n.signature?.split("\n")[0] ||
+            n.sources[0]?.path ||
+            (hasChildren ? "Folder" : "External boundary")}
         </div>
       )}
       <div className="node-actions">
@@ -122,6 +125,22 @@ export const ComponentNode = memo(function ComponentNode({
             {expanded ? "− Collapse" : "+ Expand"}
           </button>
         )}
+        <button
+          className="attach-node nodrag"
+          aria-label={"Add " + n.name + " to chat"}
+          title="Add to Pi chat"
+          onClick={(event) => {
+            event.stopPropagation();
+            set({
+              attachedIds: [
+                ...new Set([...useWorkspace.getState().attachedIds, n.id]),
+              ],
+              panel: "agent",
+            });
+          }}
+        >
+          ＋
+        </button>
         {!!affected && <span className="affected">{affected} changes</span>}
         {data.internal ? <span>{data.internal} internal</span> : null}
       </div>
@@ -150,6 +169,7 @@ function CanvasInner({
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<ComponentData>>(
     [],
   );
+  const disclosureLayout = useRef(new DisclosureLayout());
   const [arrange, setArrange] = useState(0);
   const [moveComponents, setMoveComponents] = useState(false);
   const [hoveredEdge, setHoveredEdge] = useState<string>();
@@ -157,10 +177,7 @@ function CanvasInner({
   const lastLayout = useRef({
     scope: "",
     arrange: 0,
-    expanded: [] as string[],
   });
-  const currentNodes = useRef(nodes);
-  currentNodes.current = nodes;
   const [layoutError, setLayoutError] = useState("");
   const restoring = useRef(false);
   const positions = useRef<Record<string, { x: number; y: number }>>({});
@@ -352,14 +369,6 @@ function CanvasInner({
     const reset =
       scope !== lastLayout.current.scope ||
       arrange !== lastLayout.current.arrange;
-    const changed = new Set(
-      [...expanded, ...lastLayout.current.expanded].filter(
-        (id) =>
-          expanded.includes(id) !== lastLayout.current.expanded.includes(id),
-      ),
-    );
-    const before = currentNodes.current;
-    lastLayout.current = { scope, arrange, expanded: [...expanded] };
     const childrenOf = (parent?: string): ElkNode[] =>
       model
         .filter((n) => n.parentId === parent)
@@ -390,6 +399,7 @@ function CanvasInner({
       .layout(elk)
       .then((result) => {
         if (id !== requestId.current) return;
+        lastLayout.current = { scope, arrange };
         setLayoutError("");
         const measured = new Map<string, ElkNode>();
         const walk = (n: ElkNode) => {
@@ -412,9 +422,10 @@ function CanvasInner({
             height: box?.height ?? 140,
           };
         });
+        if (reset) disclosureLayout.current.reset(next);
         const stable = reset
           ? next
-          : preserveDisclosureLayout(next, before, changed);
+          : disclosureLayout.current.layout(next, new Set(expanded));
         setNodes(
           stable.map((node) => {
             positions.current[node.id] = node.position;
@@ -562,10 +573,6 @@ function CanvasInner({
         onNodesChange={onNodesChange}
         onNodeClick={(e, n) =>
           set({
-            attachedIds: [
-              ...new Set([...useWorkspace.getState().attachedIds, n.id]),
-            ],
-            panel: "agent",
             selected:
               e.metaKey || e.shiftKey
                 ? view.selected.includes(n.id)
@@ -584,6 +591,7 @@ function CanvasInner({
         onConnect={onAddEdge}
         onNodeDragStop={(_e, n) => {
           positions.current[n.id] = n.position;
+          disclosureLayout.current.move(n.id, n.position);
           void api("layouts", positions.current, "PUT");
         }}
         panOnDrag
