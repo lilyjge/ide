@@ -1,0 +1,12 @@
+{
+  "name": "@arch/analyzer-typescript",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@arch/core": "*",
+    "typescript": "6.0.3",
+    "tsx": "4.20.6"
+  }
+}

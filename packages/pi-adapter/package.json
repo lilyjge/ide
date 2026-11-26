@@ -1,0 +1,13 @@
+{
+  "name": "@arch/pi-adapter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@arch/core": "*",
+    "@earendil-works/pi-coding-agent": "1.6.1",
+    "typebox": "1.3.27",
+    "tsx": "4.20.6"
+  }
+}

@@ -1,0 +1,1 @@
+{"name":"retrieval-api","private":true,"type":"module","scripts":{"test":"node --experimental-strip-types --test src/services/retrieval.test.ts"}}
