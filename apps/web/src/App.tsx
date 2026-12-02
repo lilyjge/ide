@@ -19,6 +19,12 @@ import {
   type WorkspaceEvent,
 } from "@arch/core";
 import { api, setToken } from "./api";
+import {
+  createWorkspaceLink,
+  readWorkspaceLink,
+  linkedSelection,
+  type WorkspaceLink,
+} from "./workspace-link";
 import { useWorkspace } from "./store";
 import { Canvas } from "./Canvas";
 const SourceViewer = lazy(() => import("./SourceViewer"));
@@ -68,6 +74,11 @@ export function App() {
     [key, setKey] = useState(""),
     [testAgent, setTestAgent] = useState(false),
     [stream, setStream] = useState("");
+  const [linkLoading, setLinkLoading] = useState("");
+  const [linkCopied, setLinkCopied] = useState(false);
+  const [shareLink, setShareLink] = useState<string>();
+  const pendingLink = useRef<WorkspaceLink | undefined>(undefined);
+  const pendingLinkedFile = useRef<FileChange | undefined>(undefined);
   const [attachmentDialog, setAttachmentDialog] = useState(false);
   const [attachmentQuery, setAttachmentQuery] = useState("");
   const [searchResults, setSearchResults] = useState<
@@ -96,6 +107,12 @@ export function App() {
   const [reviewTaskId, setReviewTaskId] = useState<string | undefined>();
   const [selectedFile, setSelectedFile] = useState<FileChange | undefined>();
   useEffect(() => setSelectedFile(undefined), [selected.join("|"), mode]);
+  useEffect(() => {
+    if (pendingLinkedFile.current) {
+      setSelectedFile(pendingLinkedFile.current);
+      pendingLinkedFile.current = undefined;
+    }
+  }, [workspace?.workspaceId, selected.join("|"), mode, diff]);
   const navigationWorkspace = useRef("");
   useEffect(() => {
     if (!workspace) return;
@@ -166,11 +183,22 @@ export function App() {
     }
   };
   useEffect(() => {
+    let disposed = false;
     void api<{ token: string; testAgent: boolean }>("bootstrap")
       .then(async (b) => {
+        if (disposed) return;
         setToken(b.token);
         setTestAgent(b.testAgent);
-        await reload();
+        try {
+          const link = readWorkspaceLink(window.location.href);
+          if (link) {
+            pendingLink.current = link;
+            await open(link.repo, link.project, link.inferred);
+          } else await reload();
+        } catch (e) {
+          setError(e instanceof Error ? e.message : String(e));
+        }
+        if (disposed) return;
         setTokenReady(true);
         void api<{
           models: typeof models;
@@ -186,7 +214,12 @@ export function App() {
           })
           .catch(() => {});
       })
-      .catch((e) => setError(e.message));
+      .catch((e) => {
+        if (!disposed) setError(e.message);
+      });
+    return () => {
+      disposed = true;
+    };
   }, []);
   useEffect(() => {
     if (!tokenReady) return;
@@ -295,34 +328,117 @@ export function App() {
   );
   const open = async (path: string, configPath?: string, inferred = false) =>
     safely(async () => {
-      const r = await api<{
-        state?: WorkspaceState;
-        needsProject?: boolean;
-        needsInferred?: boolean;
-        root: string;
-        configs: string[];
-      }>("open", { path, configPath, inferred });
-      if (r.state) {
-        set({
-          workspace: r.state,
-          focus: projectFocus(r.state),
-          expanded: [],
-          selected: [],
-          attachedIds: [],
-          attachedRange: undefined,
-          sourceRange: undefined,
-          diff: undefined,
-          mode: "actual",
-        });
-        setOpenDialog(false);
-        setProjectChoice(null);
-      } else
-        setProjectChoice({
-          root: r.root,
-          configs: r.configs,
-          inferred: r.needsInferred,
-        });
+      if (pendingLink.current) setLinkLoading("Opening linked repository…");
+      try {
+        const r = await api<{
+          state?: WorkspaceState;
+          needsProject?: boolean;
+          needsInferred?: boolean;
+          root: string;
+          configs: string[];
+        }>("open", { path, configPath, inferred });
+        if (r.state) {
+          const link = pendingLink.current;
+          pendingLink.current = undefined;
+          if (link) navigationWorkspace.current = r.state.workspaceId;
+          set({
+            workspace: r.state,
+            focus: projectFocus(r.state),
+            expanded: [],
+            selected: [],
+            attachedIds: [],
+            attachedRange: undefined,
+            sourceRange: undefined,
+            sourceOpen: false,
+            diff: undefined,
+            comparisonRefs: undefined,
+            mode: "actual",
+          });
+          setReviewTaskId(undefined);
+          setOpenDialog(false);
+          setProjectChoice(null);
+          if (link) {
+            let comparison: GraphDiff | undefined;
+            if (link.before && link.after) {
+              setLinkLoading("Comparing linked Git states…");
+              setBeforeRef(link.before);
+              setAfterRef(link.after);
+              comparison = await api<GraphDiff>("compare", {
+                before: link.before,
+                after: link.after,
+              });
+            } else if (link.task) {
+              setLinkLoading("Loading linked task review…");
+              comparison = await api<GraphDiff>(
+                `tasks/${encodeURIComponent(link.task)}/diff`,
+              );
+              setReviewTaskId(link.task);
+            }
+            set({
+              diff: comparison,
+              mode: comparison ? "diff" : "actual",
+              comparisonRefs:
+                link.before && link.after
+                  ? { before: link.before, after: link.after }
+                  : undefined,
+            });
+            const target = linkedSelection(
+              link,
+              comparison?.graph ?? r.state.graph,
+              comparison,
+            );
+            pendingLinkedFile.current = target?.fileChange;
+            set({
+              diff: comparison,
+              mode: comparison ? "diff" : "actual",
+              selected: target?.node ? [target.node.id] : [],
+              focus: target?.node?.parentId ?? projectFocus(r.state),
+              sourceOpen: !!target,
+              ...(target ? { rightOpen: false } : {}),
+            });
+          }
+        } else {
+          setProjectChoice({
+            root: r.root,
+            configs: r.configs,
+            inferred: r.needsInferred,
+          });
+          setOpenDialog(true);
+        }
+      } catch (error) {
+        pendingLink.current = undefined;
+        throw error;
+      } finally {
+        setLinkLoading("");
+      }
     });
+  const copyViewLink = async () => {
+    if (!workspace) return;
+    const currentNode = graph?.nodes[selected[0]];
+    const file = selectedFile?.path ?? currentNode?.sources[0]?.path;
+    const url = createWorkspaceLink(window.location.href, {
+      repo: workspace.root,
+      project: workspace.configPath,
+      inferred: !workspace.configPath,
+      ...(mode === "diff" && diff
+        ? reviewTaskId
+          ? { task: reviewTaskId }
+          : (view.comparisonRefs ?? {})
+        : {}),
+      file,
+      symbol:
+        currentNode && currentNode.kind !== "file"
+          ? currentNode.key
+          : undefined,
+    });
+    window.history.replaceState(null, "", url);
+    try {
+      await navigator.clipboard.writeText(url);
+      setLinkCopied(true);
+    } catch {
+      setShareLink(url);
+    }
+  };
   const start = async () =>
     safely(async () => {
       const [p, m] = model.split("::");
@@ -361,7 +477,11 @@ export function App() {
         after: afterRef,
       });
       setReviewTaskId(undefined);
-      set({ diff: result, mode: "diff" });
+      set({
+        diff: result,
+        mode: "diff",
+        comparisonRefs: { before: beforeRef, after: afterRef },
+      });
       setCompareDialog(false);
     });
   const inspectEdge = (id: string) => {
@@ -436,6 +556,11 @@ export function App() {
         </button>
         <span className="avatar">L</span>
       </header>
+      {linkLoading && (
+        <div className="link-loading" role="status">
+          {linkLoading}
+        </div>
+      )}
       {error && (
         <div className="error-banner" role="alert">
           <span>{error}</span>
@@ -567,6 +692,17 @@ export function App() {
                 ))}
               </select>
             </label>
+            <button
+              className="small-button"
+              disabled={
+                busy ||
+                (mode === "diff" && !reviewTaskId && !view.comparisonRefs)
+              }
+              onClick={() => void copyViewLink()}
+              onBlur={() => setLinkCopied(false)}
+            >
+              {linkCopied ? "Link copied" : "Copy link"}
+            </button>
             <button
               className="small-button"
               onClick={() => set({ panel: "agent" })}
@@ -1172,7 +1308,11 @@ export function App() {
                                       `tasks/${t.id}/diff`,
                                     ));
                                   setReviewTaskId(t.id);
-                                  set({ diff: comparison, mode: "diff" });
+                                  set({
+                                    diff: comparison,
+                                    mode: "diff",
+                                    comparisonRefs: undefined,
+                                  });
                                 })
                               }
                             >
@@ -1465,6 +1605,7 @@ export function App() {
           onClose={() => {
             setOpenDialog(false);
             setProjectChoice(null);
+            pendingLink.current = undefined;
           }}
         >
           {projectChoice ? (
@@ -1522,6 +1663,26 @@ export function App() {
               </button>
             </form>
           )}
+        </Modal>
+      )}
+      {shareLink && (
+        <Modal
+          title="Link to this view"
+          onClose={() => setShareLink(undefined)}
+        >
+          <label>
+            Workspace link
+            <input
+              aria-label="Workspace link"
+              value={shareLink}
+              readOnly
+              onFocus={(event) => event.target.select()}
+            />
+          </label>
+          <p className="muted">
+            Open this link in another browser on this machine while Stratum is
+            running.
+          </p>
         </Modal>
       )}
       {compareDialog && (

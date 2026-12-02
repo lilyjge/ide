@@ -1904,3 +1904,11 @@ dd pre {
   font-size: 12px;
   line-height: 1.6;
 }
+
+.link-loading {
+  padding: 10px 22px;
+  background: #273527;
+  color: #dce7d2;
+  font: 12px var(--mono);
+  border-bottom: 1px solid #465543;
+}

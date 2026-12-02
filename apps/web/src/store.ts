@@ -14,6 +14,7 @@ interface ViewState {
   attachedRange?: SourceAnchor;
   mode: "actual" | "proposals" | "diff";
   diff?: GraphDiff;
+  comparisonRefs?: { before: string; after: string };
   search: string;
   kinds: EdgeKind[];
   sourceRange?: SourceAnchor;

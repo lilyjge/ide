@@ -13,6 +13,10 @@ npm run dev
 
 Open **http://127.0.0.1:4317**. Choose **Explore the sample** to create a separate, initialized Git repository in the application data directory, or open your own repository by its absolute path. If several TypeScript configurations exist, choose one. Directories without a configuration require explicit confirmation of inferred settings.
 
+**Copy link** saves a URL for the current repository, TypeScript project, Git comparison or persisted task review, and selected file/component. Open it in another browser on the same machine while Stratum is running, or bookmark it. Explicit link settings take precedence over saved navigation. Commit hashes keep the comparison fixed; branch names and `WORKTREE` resolve when the link opens. Task links also require the original local persistence data.
+
+Links use `repo` (absolute path), `project` (repository-relative tsconfig), optional `before` and `after` Git refs (or `task`), and optional repository-relative `file` and component `symbol` query parameters. They restore navigation without launching an agent task, supplying credentials, or changing a Git checkout. The repository and Git objects must already exist locally.
+
 For the production frontend:
 
 ```sh
