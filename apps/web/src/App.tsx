@@ -27,7 +27,18 @@ import {
 } from "./workspace-link";
 import { useWorkspace } from "./store";
 import { Canvas } from "./Canvas";
+import { LoadingText } from "./LoadingText";
+import { ResizeHandle } from "./ResizeHandle";
+import { shortRef } from "./review";
+import { defaultPanelSizes, readPanelSizes, type PanelSizes } from "./panels";
 const SourceViewer = lazy(() => import("./SourceViewer"));
+interface BranchState {
+  current: string;
+  head: string;
+  dirty: boolean;
+  branches: { name: string; checkedOutElsewhere: boolean }[];
+  reviewRefs: string[];
+}
 const edgeOptions: EdgeKind[] = [
   "calls",
   "imports",
@@ -74,6 +85,43 @@ export function App() {
     [key, setKey] = useState(""),
     [testAgent, setTestAgent] = useState(false),
     [stream, setStream] = useState("");
+  const [panelSizes, setPanelSizes] = useState(() => {
+    try {
+      return readPanelSizes(localStorage.getItem("stratum.panels"));
+    } catch {
+      return { ...defaultPanelSizes };
+    }
+  });
+  const workspaceBody = useRef<HTMLDivElement>(null);
+  const mainWorkspace = useRef<HTMLElement>(null);
+  const setPanelSize = (key: keyof PanelSizes, size: number) =>
+    setPanelSizes((current) => ({ ...current, [key]: size }));
+  useEffect(() => {
+    try {
+      localStorage.setItem("stratum.panels", JSON.stringify(panelSizes));
+    } catch {}
+  }, [panelSizes]);
+  const horizontalSpace = (other: string) => {
+    const container = workspaceBody.current;
+    const panel = container?.querySelector(other);
+    return (
+      (container?.clientWidth ?? window.innerWidth) -
+      (panel?.getBoundingClientRect().width ?? 0) -
+      280
+    );
+  };
+  const verticalSpace = (other: string) => {
+    const container = mainWorkspace.current;
+    return (
+      (container?.clientHeight ?? window.innerHeight) -
+      (container?.querySelector(other)?.getBoundingClientRect().height ?? 0) -
+      200
+    );
+  };
+  const [branchDialog, setBranchDialog] = useState(false);
+  const [branchState, setBranchState] = useState<BranchState>();
+  const [branchChoice, setBranchChoice] = useState("");
+  const [operation, setOperation] = useState("Working");
   const [linkLoading, setLinkLoading] = useState("");
   const [linkCopied, setLinkCopied] = useState(false);
   const [shareLink, setShareLink] = useState<string>();
@@ -171,7 +219,8 @@ export function App() {
       set({ workspace: r.state, focus: parent });
     } else set({ workspace: r.state });
   }, [set]);
-  const safely = async <T,>(fn: () => Promise<T>) => {
+  const safely = async <T,>(fn: () => Promise<T>, label = "Working") => {
+    setOperation(label);
     setError("");
     setBusy(true);
     try {
@@ -484,6 +533,87 @@ export function App() {
       });
       setCompareDialog(false);
     });
+  const showCompare = () => {
+    setBeforeRef(view.comparisonRefs?.before ?? "HEAD");
+    setAfterRef(view.comparisonRefs?.after ?? "WORKTREE");
+    setCompareDialog(true);
+    void api<BranchState>("branches")
+      .then(setBranchState)
+      .catch((error) => setError(error.message));
+  };
+  const showBranches = async () => {
+    setBranchDialog(true);
+    setBranchState(undefined);
+    await safely(async () => {
+      const result = await api<BranchState>("branches");
+      setBranchState(result);
+      setBranchChoice(result.current);
+    }, "Loading branches");
+  };
+  const switchCheckout = async () =>
+    safely(async () => {
+      try {
+        const result = await api<{
+          state?: WorkspaceState;
+          root?: string;
+          configs?: string[];
+          needsInferred?: boolean;
+        }>("branches/switch", { branch: branchChoice });
+        setBranchDialog(false);
+        setReviewTaskId(undefined);
+        setSelectedFile(undefined);
+        if (result.state) {
+          navigationWorkspace.current = result.state.workspaceId;
+          set({
+            workspace: result.state,
+            mode: "actual",
+            diff: undefined,
+            comparisonRefs: undefined,
+            selected: [],
+            focus: projectFocus(result.state),
+            expanded: [],
+            sourceOpen: false,
+            sourceRange: undefined,
+            attachedIds: [],
+            attachedRange: undefined,
+          });
+          window.history.replaceState(
+            null,
+            "",
+            createWorkspaceLink(window.location.href, {
+              repo: result.state.root,
+              project: result.state.configPath,
+              inferred: !result.state.configPath,
+            }),
+          );
+        } else {
+          const root = result.root ?? workspace!.root;
+          set({
+            workspace: null,
+            mode: "actual",
+            diff: undefined,
+            comparisonRefs: undefined,
+            selected: [],
+            expanded: [],
+            sourceOpen: false,
+          });
+          window.history.replaceState(
+            null,
+            "",
+            createWorkspaceLink(window.location.href, { repo: root }),
+          );
+          setProjectChoice({
+            root,
+            configs: result.configs ?? [],
+            inferred: result.needsInferred,
+          });
+          setOpenDialog(true);
+        }
+      } catch (error) {
+        await reload();
+        throw error;
+      }
+    }, "Switching checkout and analyzing repository");
   const inspectEdge = (id: string) => {
     if (!graph) return;
     const projection = projectGraph(graph, {
@@ -532,9 +662,15 @@ export function App() {
         </button>
         {workspace && (
           <>
-            <span className="branch">
-              ⑂ {workspace.branch || "No Git branch"}
-            </span>
+            <button
+              className="branch-picker"
+              onClick={() => void showBranches()}
+              disabled={busy || !!running}
+              title="Switch the local Git checkout"
+            >
+              <span className="branch-label">Checkout</span> ⑂{" "}
+              <span>{workspace.branch || "Detached HEAD"}</span> ▾
+            </button>
             <span
               className={`status-dot ${workspace.graph.completeness === "complete" ? "green" : "amber"}`}
             />
@@ -556,9 +692,9 @@ export function App() {
         </button>
         <span className="avatar">L</span>
       </header>
-      {linkLoading && (
+      {(busy || linkLoading) && (
         <div className="link-loading" role="status">
-          {linkLoading}
+          <LoadingText>{linkLoading || operation}</LoadingText>
         </div>
       )}
       {error && (
@@ -662,9 +798,15 @@ export function App() {
                 <button
                   key={m}
                   className={mode === m ? "active" : ""}
+                  aria-pressed={mode === m}
+                  title={
+                    m === "actual"
+                      ? "Live structure of the current checkout, including local edits"
+                      : "Compare two Git states and highlight their changes"
+                  }
                   onClick={() =>
-                    m === "diff" && !diff
-                      ? setCompareDialog(true)
+                    m === "diff" && (!diff || mode === "diff")
+                      ? showCompare()
                       : set({ mode: m })
                   }
                 >
@@ -716,7 +858,58 @@ export function App() {
               ↻ Refresh
             </button>
           </div>
-          <div className="workspace-body">
+          <div className="view-context">
+            {mode === "diff" && diff ? (
+              <>
+                <strong>Reviewing changes</strong>
+                <button
+                  className="comparison-picker"
+                  onClick={showCompare}
+                  disabled={busy}
+                  title="Change the compared Git states"
+                >
+                  {reviewTaskId
+                    ? "Task snapshots"
+                    : `${shortRef(view.comparisonRefs?.before ?? "Before")} → ${shortRef(view.comparisonRefs?.after ?? "After")}`}{" "}
+                  ▾
+                </button>
+                <span>
+                  Compared snapshots · checkout stays on{" "}
+                  {workspace.branch || "detached HEAD"}
+                </span>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={view.reviewChangesOnly}
+                    onChange={(event) =>
+                      set({ reviewChangesOnly: event.target.checked })
+                    }
+                  />{" "}
+                  Only changed components
+                </label>
+              </>
+            ) : (
+              <>
+                <strong>Live checkout</strong>
+                <span>
+                  {workspace.branch || "Detached HEAD"} · includes staged,
+                  unstaged and untracked source
+                </span>
+              </>
+            )}
+          </div>
+          <div
+            className="workspace-body"
+            ref={workspaceBody}
+            style={
+              {
+                "--left-width": `${panelSizes.left}px`,
+                "--right-width": `${panelSizes.right}px`,
+                "--source-height": `${panelSizes.source}px`,
+                "--summary-height": `${panelSizes.summary}px`,
+              } as React.CSSProperties
+            }
+          >
             <aside className="left-sidebar">
               <div className="sidebar-heading">
                 FILES & SYMBOLS <span>⌕</span>
@@ -892,7 +1085,21 @@ export function App() {
                 </small>
               </div>
             </aside>
-            <main className="main-workspace">
+            <ResizeHandle
+              label="Resize files panel"
+              axis="x"
+              value={panelSizes.left}
+              min={160}
+              max={() => horizontalSpace(".right-sidebar")}
+              onChange={(size) => setPanelSize("left", size)}
+              reset={defaultPanelSizes.left}
+              className="left-resizer"
+            />
+            <main
+              className="main-workspace"
+              ref={mainWorkspace}
+              data-review={mode === "diff"}
+            >
               <Canvas onAddEdge={() => {}} onInspectEdge={inspectEdge} />
               <div className="canvas-bottom-bar">
                 <span>
@@ -902,7 +1109,17 @@ export function App() {
                 </span>
               </div>
               {mode === "diff" && diff && (
-                <section className="diff-summary">
+                <section className="diff-summary resizable-summary">
+                  <ResizeHandle
+                    label="Resize review summary"
+                    axis="y"
+                    direction={-1}
+                    value={panelSizes.summary}
+                    min={44}
+                    max={() => verticalSpace(".source-panel")}
+                    onChange={(size) => setPanelSize("summary", size)}
+                    reset={defaultPanelSizes.summary}
+                  />
                   <span>
                     <b>
                       {
@@ -943,6 +1160,16 @@ export function App() {
               )}
               {sourceOpen && (node?.sources.length || selectedFile) ? (
                 <section className="source-panel">
+                  <ResizeHandle
+                    label="Resize source panel"
+                    axis="y"
+                    direction={-1}
+                    value={panelSizes.source}
+                    min={120}
+                    max={() => verticalSpace(".diff-summary")}
+                    onChange={(size) => setPanelSize("source", size)}
+                    reset={defaultPanelSizes.source}
+                  />
                   <div className="source-header">
                     <span>
                       ⌘ {selectedFile?.path ?? node?.sources[0]?.path}
@@ -968,7 +1195,9 @@ export function App() {
                   </div>
                   <Suspense
                     fallback={
-                      <div className="loading">Loading source viewer…</div>
+                      <div className="loading" role="status">
+                        <LoadingText>Loading source viewer</LoadingText>
+                      </div>
                     }
                   >
                     <SourceViewer
@@ -987,6 +1216,18 @@ export function App() {
                 </section>
               ) : null}
             </main>
+            {view.rightOpen && (
+              <ResizeHandle
+                label="Resize side panel"
+                axis="x"
+                direction={-1}
+                value={panelSizes.right}
+                min={220}
+                max={() => horizontalSpace(".left-sidebar")}
+                onChange={(size) => setPanelSize("right", size)}
+                reset={defaultPanelSizes.right}
+              />
+            )}
             <aside
               className={"right-sidebar" + (view.rightOpen ? "" : " is-hidden")}
             >
@@ -1267,21 +1508,25 @@ export function App() {
                             </small>
                           </div>
                           <div className="agent-message">
-                            {renderAnswer(
-                              t.status === "running"
-                                ? stream || "Thinking…"
-                                : t.response || t.error || "No response.",
-                              workspace.graph,
-                              (id) => {
-                                const target = workspace.graph.nodes[id];
-                                set({
-                                  selected: [id],
-                                  focus: target.parentId,
-                                  expanded: [],
-                                  search: "",
-                                  sourceOpen: true,
-                                });
-                              },
+                            {t.status === "running" && !stream ? (
+                              <LoadingText>Thinking</LoadingText>
+                            ) : (
+                              renderAnswer(
+                                t.status === "running"
+                                  ? stream
+                                  : t.response || t.error || "No response.",
+                                workspace.graph,
+                                (id) => {
+                                  const target = workspace.graph.nodes[id];
+                                  set({
+                                    selected: [id],
+                                    focus: target.parentId,
+                                    expanded: [],
+                                    search: "",
+                                    sourceOpen: true,
+                                  });
+                                },
+                              )
                             )}
                           </div>
                           {t.activities.map((a) => (
@@ -1659,7 +1904,11 @@ export function App() {
                 assets.
               </p>
               <button className="primary" disabled={busy || !root}>
-                {busy ? "Analyzing…" : "Open repository →"}
+                {busy ? (
+                  <LoadingText>Analyzing</LoadingText>
+                ) : (
+                  "Open repository →"
+                )}
               </button>
             </form>
           )}
@@ -1685,6 +1934,84 @@ export function App() {
           </p>
         </Modal>
       )}
+      {branchDialog && (
+        <Modal
+          title="Switch checkout"
+          onClose={() => !busy && setBranchDialog(false)}
+        >
+          {!branchState ? (
+            <p role="status">
+              <LoadingText>Loading branches</LoadingText>
+            </p>
+          ) : (
+            <>
+              <p>
+                Choose a local branch. Switching updates files on disk, reloads
+                the code map, and closes the current review.
+              </p>
+              <label>
+                Local branch
+                <select
+                  aria-label="Local branch"
+                  value={branchChoice}
+                  onChange={(event) => setBranchChoice(event.target.value)}
+                  disabled={busy || branchState.dirty || !!running}
+                >
+                  {!branchState.current && (
+                    <option value="">Detached HEAD ({branchState.head})</option>
+                  )}
+                  {branchState.branches.map((branch) => (
+                    <option
+                      key={branch.name}
+                      value={branch.name}
+                      disabled={branch.checkedOutElsewhere}
+                    >
+                      {branch.name}
+                      {branch.name === branchState.current
+                        ? " (current)"
+                        : branch.checkedOutElsewhere
+                          ? " (in another worktree)"
+                          : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {branchState.dirty && (
+                <p className="branch-notice" role="status">
+                  There are uncommitted files. Commit or stash them before
+                  switching branches.
+                </p>
+              )}
+              <button
+                className="primary"
+                disabled={
+                  busy ||
+                  branchState.dirty ||
+                  !!running ||
+                  !branchChoice ||
+                  branchChoice === branchState.current
+                }
+                onClick={() => void switchCheckout()}
+              >
+                {busy ? (
+                  <LoadingText>Switching checkout</LoadingText>
+                ) : (
+                  "Switch checkout"
+                )}
+              </button>
+              <button
+                className="compare-without-checkout"
+                onClick={() => {
+                  setBranchDialog(false);
+                  showCompare();
+                }}
+              >
+                Compare Git states instead
+              </button>
+            </>
+          )}
+        </Modal>
+      )}
       {compareDialog && (
         <Modal
           title="Compare Git states"
@@ -1694,6 +2021,7 @@ export function App() {
             Before
             <input
               aria-label="Before ref"
+              list="review-git-refs"
               value={beforeRef}
               onChange={(e) => setBeforeRef(e.target.value)}
               placeholder="HEAD or branch/commit"
@@ -1703,21 +2031,43 @@ export function App() {
             After
             <input
               aria-label="After ref"
+              list="review-git-refs"
               value={afterRef}
               onChange={(e) => setAfterRef(e.target.value)}
               placeholder="WORKTREE or branch/commit"
             />
           </label>
+          <datalist id="review-git-refs">
+            <option value="HEAD" />
+            <option value="WORKTREE" />
+            {branchState?.reviewRefs.map((ref) => (
+              <option key={ref} value={ref} />
+            ))}
+          </datalist>
           <p className="muted">
-            Compare exact endpoints, including staged, unstaged, and untracked
-            files in WORKTREE.
+            Compare exact endpoints without changing your checkout. Choose
+            branches, commit hashes, or WORKTREE for staged, unstaged and
+            untracked files.
           </p>
+          <button
+            className="small-button"
+            onClick={() => {
+              setBeforeRef("HEAD");
+              setAfterRef("WORKTREE");
+            }}
+          >
+            Use local edits: HEAD → WORKTREE
+          </button>
           <button
             className="primary"
             disabled={busy}
             onClick={() => void compare()}
           >
-            {busy ? "Analyzing both states…" : "Compare architecture →"}
+            {busy ? (
+              <LoadingText>Analyzing both states</LoadingText>
+            ) : (
+              "Compare architecture →"
+            )}
           </button>
         </Modal>
       )}

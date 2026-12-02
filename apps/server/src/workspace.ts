@@ -22,6 +22,7 @@ import { PiAdapter, contextFor, type AdapterEvent } from "@arch/pi-adapter";
 import { AnalysisWorker } from "./analysis.ts";
 import {
   SnapshotStore,
+  git,
   repositoryRoot,
   discoverConfigs,
   digest,
@@ -59,6 +60,7 @@ export class Workspace {
   private queue: { id: string; input: Parameters<Workspace["start"]>[0] }[] =
     [];
   private lastComparison?: ReturnType<typeof compareGraphs>;
+  private switchingBranch = false;
   constructor(
     public dataDir: string,
     public testAgent = false,
@@ -103,6 +105,15 @@ export class Workspace {
     return () => this.subscribers.delete(fn);
   }
   async open(input: string, configPath?: string, inferred = false) {
+    if (this.switchingBranch)
+      throw new Error("Wait for the branch switch to finish");
+    return this.openRepository(input, configPath, inferred);
+  }
+  private async openRepository(
+    input: string,
+    configPath?: string,
+    inferred = false,
+  ) {
     if (this.active)
       throw new Error("Cancel the running task before switching repositories");
     const generation = ++this.generation;
@@ -245,6 +256,116 @@ export class Workspace {
     this.emit("workspace", null);
     return { state: this.publicState()! };
   }
+  async branches() {
+    const { root } = this.require();
+    const [refs, current, head, status, reviewRefs] = await Promise.all([
+      git(root, [
+        "for-each-ref",
+        "--format=%(refname:short)%00%(worktreepath)",
+        "refs/heads",
+      ]),
+      maybeGit(root, ["branch", "--show-current"]),
+      maybeGit(root, ["rev-parse", "--short", "HEAD"]),
+      git(root, ["status", "--porcelain=v1", "--untracked-files=normal"]),
+      git(root, [
+        "for-each-ref",
+        "--format=%(refname:short)",
+        "refs/heads",
+        "refs/remotes",
+      ]),
+    ]);
+    return {
+      reviewRefs: reviewRefs
+        .split("\n")
+        .filter((ref) => ref && !ref.endsWith("/HEAD")),
+      current: current.trim(),
+      head: head.trim(),
+      dirty: !!status.trim(),
+      branches: refs
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => {
+          const [name, worktree] = line.split("\0");
+          return {
+            name,
+            checkedOutElsewhere:
+              !!worktree && path.resolve(worktree) !== path.resolve(root),
+          };
+        }),
+    };
+  }
+  async switchBranch(branch: string) {
+    if (this.active || this.switchingBranch)
+      throw new Error(
+        "Finish or stop the active task before switching branches",
+      );
+    const { root, configPath } = this.require();
+    this.switchingBranch = true;
+    let watchersClosed = false;
+    let switched = false;
+    try {
+      const refs = await this.branches();
+      const target = refs.branches.find((item) => item.name === branch);
+      if (!target) throw new Error("Select an existing local branch");
+      if (target.checkedOutElsewhere)
+        throw new Error("That branch is checked out in another worktree");
+      if (branch === refs.current) return { state: this.publicState()! };
+      if (refs.dirty)
+        throw new Error(
+          "Commit or stash your uncommitted files before switching branches",
+        );
+      await this.watcher?.close();
+      await this.dependencyWatcher?.close();
+      watchersClosed = true;
+      if (this.timer) clearTimeout(this.timer);
+      ++this.generation;
+      await this.refreshQueue;
+      if (
+        (
+          await git(root, [
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=normal",
+          ])
+        ).trim()
+      )
+        throw new Error(
+          "Files changed before checkout. Commit or stash them and retry",
+        );
+      await git(root, [
+        "switch",
+        "--no-guess",
+        "--no-overwrite-ignore",
+        "--no-recurse-submodules",
+        "--",
+        branch,
+      ]);
+      switched = true;
+      const configs = await discoverConfigs(root);
+      const result = await this.openRepository(
+        root,
+        configPath && configs.includes(configPath) ? configPath : undefined,
+      );
+      if (!result.state) this.state = undefined;
+      return result;
+    } catch (error) {
+      if (watchersClosed && !switched) {
+        try {
+          await this.openRepository(root, configPath, !configPath);
+        } catch {}
+      }
+      if (switched) {
+        this.failRefresh(error);
+        if (this.state) this.state.branch = branch;
+        throw new Error(
+          `Switched to ${branch}, but analysis could not reopen. Open the repository again. ${String(error)}`,
+        );
+      }
+      throw error;
+    } finally {
+      this.switchingBranch = false;
+    }
+  }
   private failRefresh(error: unknown) {
     if (this.state) {
       this.state.graph = { ...this.state.graph, completeness: "stale" };
@@ -253,6 +374,7 @@ export class Workspace {
     }
   }
   refresh(): Promise<void> {
+    if (this.switchingBranch) return Promise.resolve();
     const generation = this.generation;
     const run = async () => {
       if (generation !== this.generation || !this.state) return;
@@ -454,6 +576,8 @@ export class Workspace {
     comparisonTaskId?: string;
   }) {
     const s = this.require();
+    if (this.switchingBranch)
+      throw new Error("Wait for the branch switch to finish");
     if (this.active) throw new Error("Only one task can run at a time");
     if (!this.testAgent) {
       const model = await resolveAgentModel(
@@ -463,8 +587,14 @@ export class Workspace {
         input.model,
       );
       input = { ...input, provider: model.provider, model: model.id };
+      if (this.switchingBranch)
+        throw new Error("Wait for the branch switch to finish");
       if (this.active) throw new Error("Only one task can run at a time");
     }
+    if (s !== this.state)
+      throw new Error(
+        "The checkout changed while preparing this task. Retry on the current checkout",
+      );
     if (
       input.sessionId &&
       !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(input.sessionId)

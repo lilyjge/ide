@@ -15,6 +15,7 @@ interface ViewState {
   mode: "actual" | "proposals" | "diff";
   diff?: GraphDiff;
   comparisonRefs?: { before: string; after: string };
+  reviewChangesOnly: boolean;
   search: string;
   kinds: EdgeKind[];
   sourceRange?: SourceAnchor;
@@ -30,6 +31,7 @@ export const useWorkspace = create<ViewState>((set) => ({
   selected: [],
   attachedIds: [],
   mode: "actual",
+  reviewChangesOnly: true,
   search: "",
   kinds: ["imports", "calls", "extends", "implements"],
   panel: "agent",

@@ -4,6 +4,7 @@ import "monaco-editor/esm/vs/basic-languages/typescript/typescript.contribution.
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import { useEffect, useLayoutEffect, useState, useRef } from "react";
 import { api } from "./api";
+import { LoadingText } from "./LoadingText";
 import type {
   SourceAnchor,
   GraphDiff,
@@ -55,6 +56,7 @@ export default function SourceViewer({
   const [content, setContent] = useState(""),
     [original, setOriginal] = useState(""),
     [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
   const sourceEditor = useRef<monaco.editor.IStandaloneCodeEditor | undefined>(
     undefined,
   );
@@ -78,6 +80,7 @@ export default function SourceViewer({
     fileChange?.after ?? fileChange?.before ?? sourceAnchor ?? node?.sources[0];
   useEffect(() => {
     let disposed = false;
+    setLoading(true);
     setContent("");
     setOriginal("");
     setError("");
@@ -107,6 +110,7 @@ export default function SourceViewer({
       if (!disposed) {
         setContent(a.content);
         setOriginal(b.content);
+        setLoading(false);
       }
     };
     void load().catch((e) => setError(e.message));
@@ -121,6 +125,12 @@ export default function SourceViewer({
       </div>
     );
   if (error) return <div className="source-error">{error}</div>;
+  if (loading)
+    return (
+      <div className="loading" role="status">
+        <LoadingText>Loading source</LoadingText>
+      </div>
+    );
   const options = {
     readOnly: true,
     minimap: { enabled: false },
@@ -135,6 +145,7 @@ export default function SourceViewer({
     <div className="source-editor">
       {diff || fileChange ? (
         <ManagedDiff
+          loading={<LoadingText>Loading editor</LoadingText>}
           theme="vs-dark"
           language="typescript"
           original={original}
@@ -143,6 +154,7 @@ export default function SourceViewer({
         />
       ) : (
         <Editor
+          loading={<LoadingText>Loading editor</LoadingText>}
           theme="vs-dark"
           language="typescript"
           value={content}

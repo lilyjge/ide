@@ -30,6 +30,12 @@ The analysis worker has an 8192 MiB heap budget for large repositories; memory i
 
 ## Workflow
 
+**Code map** follows the current checkout, including local source edits. **Review changes** compares two Git states and initially shows changed components plus their containing folders; turn off **Only changed components** to see unchanged context. The review header identifies the comparison endpoints. Click them to choose different refs without changing checkout.
+
+The **Checkout** branch picker switches to an existing local branch and returns to the live code map. Switching requires a clean worktree and no active agent task; branches occupied by other worktrees are unavailable. Stratum never forces checkout, stashes changes, overwrites ignored local files, or recursively switches submodules.
+
+Drag the dividers to resize the file tree, side panel, source editor, and review summary. Focus a divider and use arrow keys for keyboard resizing; double-click to reset it. Pane sizes are remembered in the browser. Animated dots indicate loading, with reduced-motion preferences respected.
+
 1. Open an app directory directly, or open a monorepo and choose its TypeScript configuration. The selected app is the initial map scope. Dependencies stay hidden until **Show surrounding dependencies** is enabled.
 2. Type a question or change request into Pi and press **Send**. Pi searches paths and source text, reads files, and chooses its tools. No Ask/Implement mode selection is required. The selected provider/model is explicit; an unavailable configured model produces an error rather than a provider fallback.
 3. Drag anywhere on the map to pan, pinch or Ctrl/Cmd-scroll to zoom, and use the overview to click, drag, or scroll around the map. Components stay fixed unless **Move components** is enabled. Expansion preserves the camera, and collapse restores displaced components; **Fit View** and **Arrange** are explicit controls.

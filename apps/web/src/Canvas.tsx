@@ -30,6 +30,8 @@ import { useWorkspace } from "./store";
 import { api } from "./api";
 import { componentDescriptions } from "./descriptions";
 import { DisclosureLayout } from "./layout";
+import { LoadingText } from "./LoadingText";
+import { changedGraph } from "./review";
 import "@xyflow/react/dist/style.css";
 const labels: Record<NodeKind, string> = {
   repository: "SYSTEM",
@@ -181,6 +183,7 @@ function CanvasInner({
     arrange: 0,
   });
   const [layoutError, setLayoutError] = useState("");
+  const [layingOut, setLayingOut] = useState(false);
   const restoring = useRef(false);
   const positions = useRef<Record<string, { x: number; y: number }>>({});
   const [ready, setReady] = useState(false);
@@ -191,10 +194,17 @@ function CanvasInner({
     () => componentDescriptions(Object.values(graph?.nodes ?? {})),
     [graph],
   );
+  const projectionGraph = useMemo(
+    () =>
+      mode === "diff" && diff && view.reviewChangesOnly
+        ? changedGraph(diff)
+        : graph,
+    [graph, diff, mode, view.reviewChangesOnly],
+  );
   const projection = useMemo(
     () =>
-      graph
-        ? projectGraph(graph, {
+      projectionGraph
+        ? projectGraph(projectionGraph, {
             focus,
             expanded,
             search,
@@ -204,7 +214,7 @@ function CanvasInner({
             hideContext: !view.showDependencies,
           })
         : undefined,
-    [graph, focus, expanded, search, kinds, view.showDependencies],
+    [projectionGraph, focus, expanded, search, kinds, view.showDependencies],
   );
   const proposedNodes = useMemo(
     () =>
@@ -403,6 +413,7 @@ function CanvasInner({
         .filter((e) => e.to)
         .map((e) => ({ id: e.id, sources: [e.from], targets: [e.to!] })),
     };
+    setLayingOut(true);
     void worker.current
       .layout(elk)
       .then((result) => {
@@ -450,7 +461,12 @@ function CanvasInner({
             80,
           );
       })
-      .catch((error) => setLayoutError(String(error)));
+      .catch((error) => {
+        if (id === requestId.current) setLayoutError(String(error));
+      })
+      .finally(() => {
+        if (id === requestId.current) setLayingOut(false);
+      });
   }, [layoutKey]);
   const edges: Edge[] = useMemo(() => {
     const list = (projection?.edges ?? []).map((e) => {
@@ -569,6 +585,11 @@ function CanvasInner({
         </label>
         <button onClick={() => setArrange((x) => x + 1)}>⌘ Arrange</button>
       </div>
+      {layingOut && (
+        <div className="layout-loading" role="status">
+          <LoadingText>Arranging map</LoadingText>
+        </div>
+      )}
       {layoutError && (
         <div className="canvas-error">
           Layout unavailable. Enable Move components to arrange them.

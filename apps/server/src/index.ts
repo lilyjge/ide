@@ -124,6 +124,14 @@ export async function createApp(
     state: workspace.publicState(),
     layouts: workspace.getLayouts(),
   }));
+  app.get("/api/branches", async () => workspace.branches());
+  app.post<{ Body: { branch: string } }>(
+    "/api/branches/switch",
+    {
+      schema: { body: Type.Object({ branch: Type.String({ minLength: 1 }) }) },
+    },
+    async (req) => workspace.switchBranch(req.body.branch),
+  );
   app.get<{ Querystring: { q?: string } }>("/api/search", async (req) =>
     workspace.search(req.query.q ?? ""),
   );
