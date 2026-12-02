@@ -155,3 +155,16 @@ it("refuses checkout during a running agent task", async () => {
   expect((await git(repo, ["branch", "--show-current"])).trim()).toBe("main");
   await workspace.cancel();
 });
+
+it("lists recent commits across branches with readable metadata without changing checkout", async () => {
+  const { repo, workspace } = await fixture();
+  const commits = await workspace.commits();
+  expect(commits).toHaveLength(2);
+  expect(new Set(commits.map((c) => c.hash)).size).toBe(2);
+  for (const commit of commits) {
+    expect(commit.hash).toMatch(/^[a-f0-9]{40}$/);
+    expect(commit.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(commit.subject).toBe("fixture");
+  }
+  expect((await git(repo, ["branch", "--show-current"])).trim()).toBe("main");
+});

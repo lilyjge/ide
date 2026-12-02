@@ -124,6 +124,19 @@ export async function createApp(
     state: workspace.publicState(),
     layouts: workspace.getLayouts(),
   }));
+  app.get<{ Querystring: { before?: string; after?: string } }>(
+    "/api/commits",
+    {
+      schema: {
+        querystring: Type.Object({
+          before: Type.Optional(Type.String()),
+          after: Type.Optional(Type.String()),
+        }),
+      },
+    },
+    async (req) =>
+      workspace.commits([req.query.before ?? "", req.query.after ?? ""]),
+  );
   app.get("/api/branches", async () => workspace.branches());
   app.post<{ Body: { branch: string } }>(
     "/api/branches/switch",

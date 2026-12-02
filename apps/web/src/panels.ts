@@ -2,7 +2,10 @@ export const defaultPanelSizes = {
   left: 222,
   right: 335,
   source: 320,
-  summary: 112,
+  summary: 44,
+  components: 240,
+  files: 160,
+  relationships: 180,
 };
 export type PanelSizes = typeof defaultPanelSizes;
 export function clampPanelSize(value: number, min: number, max: number) {

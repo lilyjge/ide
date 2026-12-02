@@ -31,6 +31,7 @@ import { api } from "./api";
 import { componentDescriptions } from "./descriptions";
 import { DisclosureLayout } from "./layout";
 import { LoadingText } from "./LoadingText";
+import { componentContents, componentSizes } from "./component-size";
 import { changedGraph } from "./review";
 import "@xyflow/react/dist/style.css";
 const labels: Record<NodeKind, string> = {
@@ -65,6 +66,7 @@ interface ComponentData extends Record<string, unknown> {
   affected?: number;
   proposed?: boolean;
   internal?: number;
+  contents?: number;
   intent?: string;
   description?: string;
 }
@@ -146,7 +148,16 @@ export const ComponentNode = memo(function ComponentNode({
           ＋
         </button>
         {!!affected && <span className="affected">{affected} changes</span>}
-        {data.internal ? <span>{data.internal} internal</span> : null}
+        {!!data.contents && !expanded && (
+          <span title="Nested files and declarations. Size is relative to sibling components, using a tapered scale.">
+            {data.contents} inside
+          </span>
+        )}
+        {data.internal ? (
+          <span title="Relationships contained within this component">
+            {data.internal} internal
+          </span>
+        ) : null}
       </div>
       <Handle type="source" position={Position.Right} />
     </div>
@@ -190,6 +201,17 @@ function CanvasInner({
   const worker = useRef<InstanceType<typeof ELK> | undefined>(undefined);
   const requestId = useRef(0);
   const graph = mode === "diff" && diff ? diff.graph : workspace?.graph;
+  const contents = useMemo(
+    () => (graph ? componentContents(graph) : new Map<string, number>()),
+    [graph],
+  );
+  const sizes = useMemo(
+    () =>
+      graph
+        ? componentSizes(graph, contents)
+        : new Map<string, { width: number; height: number }>(),
+    [graph, contents],
+  );
   const descriptions = useMemo(
     () => componentDescriptions(Object.values(graph?.nodes ?? {})),
     [graph],
@@ -259,9 +281,9 @@ function CanvasInner({
       parentId: projection.nodes.some((p) => p.id === n.parentId)
         ? n.parentId
         : undefined,
-      width: 240,
-      height: 140,
+      ...(sizes.get(n.id) ?? { width: 240, height: 140 }),
       data: {
+        contents: contents.get(n.id) ?? 0,
         component: n,
         description: descriptions.get(n.id),
         expanded: expanded.includes(n.id),
@@ -344,6 +366,8 @@ function CanvasInner({
   }, [
     graph,
     descriptions,
+    contents,
+    sizes,
     projection,
     expanded,
     mode,
@@ -372,6 +396,7 @@ function CanvasInner({
   const layoutKey = [
     workspace?.workspaceId,
     proposedNodes.map((n) => n.nodeId).join(","),
+    model.map((n) => `${n.id}:${n.width}:${n.height}`).join(","),
     focus,
     expanded.join(","),
     mode,
@@ -392,8 +417,8 @@ function CanvasInner({
         .filter((n) => n.parentId === parent)
         .map((n) => ({
           id: n.id,
-          width: 240,
-          height: 140,
+          width: n.width,
+          height: n.height,
           children: childrenOf(n.id),
           layoutOptions: {
             "elk.padding": "[top=100,left=24,bottom=36,right=24]",
@@ -437,8 +462,8 @@ function CanvasInner({
                     x: box?.x ?? node.position.x,
                     y: box?.y ?? node.position.y,
                   },
-            width: box?.width ?? 240,
-            height: box?.height ?? 140,
+            width: box?.width ?? node.width,
+            height: box?.height ?? node.height,
           };
         });
         if (reset) disclosureLayout.current.reset(next);

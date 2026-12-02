@@ -59,6 +59,12 @@ export function App() {
       sourceOpen,
       set,
     } = view;
+  const [commits, setCommits] = useState<
+    { hash: string; date: string; subject: string }[]
+  >([]);
+  const [commitsLoading, setCommitsLoading] = useState(false);
+  const [advancedRefs, setAdvancedRefs] = useState(false);
+  const [commitError, setCommitError] = useState("");
   const [tokenReady, setTokenReady] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
@@ -123,8 +129,6 @@ export function App() {
   const [branchChoice, setBranchChoice] = useState("");
   const [operation, setOperation] = useState("Working");
   const [linkLoading, setLinkLoading] = useState("");
-  const [linkCopied, setLinkCopied] = useState(false);
-  const [shareLink, setShareLink] = useState<string>();
   const pendingLink = useRef<WorkspaceLink | undefined>(undefined);
   const pendingLinkedFile = useRef<FileChange | undefined>(undefined);
   const [attachmentDialog, setAttachmentDialog] = useState(false);
@@ -461,8 +465,14 @@ export function App() {
         setLinkLoading("");
       }
     });
-  const copyViewLink = async () => {
-    if (!workspace) return;
+  useEffect(() => {
+    if (
+      !workspace ||
+      busy ||
+      linkLoading ||
+      (mode === "diff" && !reviewTaskId && !view.comparisonRefs)
+    )
+      return;
     const currentNode = graph?.nodes[selected[0]];
     const file = selectedFile?.path ?? currentNode?.sources[0]?.path;
     const url = createWorkspaceLink(window.location.href, {
@@ -481,13 +491,18 @@ export function App() {
           : undefined,
     });
     window.history.replaceState(null, "", url);
-    try {
-      await navigator.clipboard.writeText(url);
-      setLinkCopied(true);
-    } catch {
-      setShareLink(url);
-    }
-  };
+  }, [
+    workspace?.root,
+    workspace?.configPath,
+    busy,
+    linkLoading,
+    mode,
+    diff,
+    reviewTaskId,
+    view.comparisonRefs,
+    selected.join("|"),
+    selectedFile?.path,
+  ]);
   const start = async () =>
     safely(async () => {
       const [p, m] = model.split("::");
@@ -537,6 +552,19 @@ export function App() {
     setBeforeRef(view.comparisonRefs?.before ?? "HEAD");
     setAfterRef(view.comparisonRefs?.after ?? "WORKTREE");
     setCompareDialog(true);
+    setCommitsLoading(true);
+    setCommits([]);
+    setCommitError("");
+    void api<typeof commits>(
+      "commits?" +
+        new URLSearchParams({
+          before: view.comparisonRefs?.before ?? "HEAD",
+          after: view.comparisonRefs?.after ?? "WORKTREE",
+        }),
+    )
+      .then(setCommits)
+      .catch((error) => setCommitError(error.message))
+      .finally(() => setCommitsLoading(false));
     void api<BranchState>("branches")
       .then(setBranchState)
       .catch((error) => setError(error.message));
@@ -638,7 +666,7 @@ export function App() {
     : [];
   return (
     <div className="app-shell">
-      <header className="topbar">
+      <header className="topbar" data-review={mode === "diff"}>
         <a className="brand" href="/" aria-label="Stratum home">
           <span className="brand-mark">▱</span>stratum
           <span className="beta">LOCAL</span>
@@ -666,11 +694,52 @@ export function App() {
               className="branch-picker"
               onClick={() => void showBranches()}
               disabled={busy || !!running}
-              title="Switch the local Git checkout"
+              title="Switch the local Git checkout. Code map includes staged, unstaged and untracked source."
             >
-              <span className="branch-label">Checkout</span> ⑂{" "}
-              <span>{workspace.branch || "Detached HEAD"}</span> ▾
+              <span className="branch-label">
+                {mode === "actual" ? "Live checkout" : "Checkout"}
+              </span>{" "}
+              ⑂ <span>{workspace.branch || "Detached HEAD"}</span> ▾
             </button>
+            {mode === "actual" && (
+              <span
+                className="checkout-context"
+                title="Includes staged, unstaged and untracked source files"
+              >
+                Includes local edits
+              </span>
+            )}
+            {mode === "diff" && diff && (
+              <div className="review-toolbar" aria-label="Review controls">
+                <button
+                  className="comparison-picker"
+                  onClick={showCompare}
+                  disabled={busy}
+                  title={`Change the compared Git states. Your checkout stays on ${workspace.branch || "detached HEAD"}.`}
+                >
+                  {reviewTaskId
+                    ? "Task snapshots"
+                    : `${shortRef(view.comparisonRefs?.before ?? "Before")} → ${shortRef(view.comparisonRefs?.after ?? "After")}`}{" "}
+                  ▾
+                </button>
+                <label title="Only show changed components in the review map">
+                  <input
+                    type="checkbox"
+                    aria-label="Only changed components"
+                    checked={view.reviewChangesOnly}
+                    onChange={(event) =>
+                      set({ reviewChangesOnly: event.target.checked })
+                    }
+                  />{" "}
+                  <span className="review-filter-text">
+                    Only changed components
+                  </span>
+                  <span className="review-filter-icon" aria-hidden="true">
+                    Δ
+                  </span>
+                </label>
+              </div>
+            )}
             <span
               className={`status-dot ${workspace.graph.completeness === "complete" ? "green" : "amber"}`}
             />
@@ -836,17 +905,6 @@ export function App() {
             </label>
             <button
               className="small-button"
-              disabled={
-                busy ||
-                (mode === "diff" && !reviewTaskId && !view.comparisonRefs)
-              }
-              onClick={() => void copyViewLink()}
-              onBlur={() => setLinkCopied(false)}
-            >
-              {linkCopied ? "Link copied" : "Copy link"}
-            </button>
-            <button
-              className="small-button"
               onClick={() => set({ panel: "agent" })}
             >
               Pi chat
@@ -857,46 +915,6 @@ export function App() {
             >
               ↻ Refresh
             </button>
-          </div>
-          <div className="view-context">
-            {mode === "diff" && diff ? (
-              <>
-                <strong>Reviewing changes</strong>
-                <button
-                  className="comparison-picker"
-                  onClick={showCompare}
-                  disabled={busy}
-                  title="Change the compared Git states"
-                >
-                  {reviewTaskId
-                    ? "Task snapshots"
-                    : `${shortRef(view.comparisonRefs?.before ?? "Before")} → ${shortRef(view.comparisonRefs?.after ?? "After")}`}{" "}
-                  ▾
-                </button>
-                <span>
-                  Compared snapshots · checkout stays on{" "}
-                  {workspace.branch || "detached HEAD"}
-                </span>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={view.reviewChangesOnly}
-                    onChange={(event) =>
-                      set({ reviewChangesOnly: event.target.checked })
-                    }
-                  />{" "}
-                  Only changed components
-                </label>
-              </>
-            ) : (
-              <>
-                <strong>Live checkout</strong>
-                <span>
-                  {workspace.branch || "Detached HEAD"} · includes staged,
-                  unstaged and untracked source
-                </span>
-              </>
-            )}
           </div>
           <div
             className="workspace-body"
@@ -914,12 +932,15 @@ export function App() {
               <div className="sidebar-heading">
                 FILES & SYMBOLS <span>⌕</span>
               </div>
-              <p className="sidebar-explanation">
-                Folders, files, and declarations from the selected TypeScript
-                project. Click to inspect; use ＋ on a component to add it to
-                chat. Double-click to look inside. Switch projects above to see
-                other apps and packages.
-              </p>
+              <details className="sidebar-help">
+                <summary>About this map</summary>
+                <p className="sidebar-explanation">
+                  Folders, files, and declarations from the selected TypeScript
+                  project. Click to inspect; use ＋ on a component to add it to
+                  chat. Double-click to look inside. Switch projects above to
+                  see other apps and packages.
+                </p>
+              </details>
               <div className="search-field">
                 <span>⌕</span>
                 <input
@@ -962,62 +983,85 @@ export function App() {
                   )}
                 </div>
               )}
-              <div className="sidebar-section-label">
-                {mode === "diff" ? "CHANGED COMPONENTS" : "IN THIS FOLDER"}
-              </div>
-              <div className="component-list">
-                {(mode === "diff" && diff
-                  ? Object.keys(diff.nodes)
-                      .map((id) => graph!.nodes[id])
-                      .filter(Boolean)
-                  : view.search
-                    ? Object.values(graph!.nodes)
-                        .filter((n) =>
-                          n.name
-                            .toLowerCase()
-                            .includes(view.search.toLowerCase()),
-                        )
-                        .slice(0, 40)
-                    : children(graph!, focus ?? graph!.rootId)
-                ).map((n) => (
-                  <button
-                    key={n.id}
-                    className={`tree-item ${selected.includes(n.id) ? "selected" : ""}`}
-                    onClick={(event) =>
-                      set({
-                        selected:
-                          event.metaKey || event.shiftKey
-                            ? selected.includes(n.id)
-                              ? selected.filter((id) => id !== n.id)
-                              : [...selected, n.id]
-                            : [n.id],
-                      })
-                    }
-                    onDoubleClick={() => set({ focus: n.id })}
-                  >
-                    <span className={"tree-symbol " + n.kind}>
-                      {n.kind === "module"
-                        ? "▦"
-                        : n.kind === "file"
-                          ? "⌘"
-                          : "◇"}
-                    </span>
-                    <span>
-                      {n.name}
-                      <small className="tree-kind">
-                        {n.kind === "module" ? "folder" : n.kind}
-                      </small>
-                    </span>
-                    {mode === "diff" && (
-                      <span
-                        className={"change-dot " + diff?.nodes[n.id]?.kind}
-                      />
-                    )}
-                  </button>
-                ))}
-              </div>
+              <section
+                className="sidebar-pane"
+                style={{ height: panelSizes.components }}
+              >
+                <div className="sidebar-section-label">
+                  {mode === "diff" ? "CHANGED COMPONENTS" : "IN THIS FOLDER"}
+                </div>
+                <div className="component-list">
+                  {(mode === "diff" && diff
+                    ? Object.keys(diff.nodes)
+                        .map((id) => graph!.nodes[id])
+                        .filter(Boolean)
+                    : view.search
+                      ? Object.values(graph!.nodes)
+                          .filter((n) =>
+                            n.name
+                              .toLowerCase()
+                              .includes(view.search.toLowerCase()),
+                          )
+                          .slice(0, 40)
+                      : children(graph!, focus ?? graph!.rootId)
+                  ).map((n) => (
+                    <button
+                      key={n.id}
+                      className={`tree-item ${selected.includes(n.id) ? "selected" : ""}`}
+                      onClick={(event) =>
+                        set({
+                          selected:
+                            event.metaKey || event.shiftKey
+                              ? selected.includes(n.id)
+                                ? selected.filter((id) => id !== n.id)
+                                : [...selected, n.id]
+                              : [n.id],
+                        })
+                      }
+                      onDoubleClick={() => set({ focus: n.id })}
+                    >
+                      <span className={"tree-symbol " + n.kind}>
+                        {n.kind === "module"
+                          ? "▦"
+                          : n.kind === "file"
+                            ? "⌘"
+                            : "◇"}
+                      </span>
+                      <span>
+                        {n.name}
+                        <small className="tree-kind">
+                          {n.kind === "module" ? "folder" : n.kind}
+                        </small>
+                      </span>
+                      {mode === "diff" && (
+                        <span
+                          className={"change-dot " + diff?.nodes[n.id]?.kind}
+                        />
+                      )}
+                    </button>
+                  ))}
+                </div>
+                <ResizeHandle
+                  label="Resize components section"
+                  axis="y"
+                  value={panelSizes.components}
+                  min={84}
+                  max={() =>
+                    Math.max(
+                      120,
+                      (workspaceBody.current?.clientHeight ?? 700) - 180,
+                    )
+                  }
+                  onChange={(size) => setPanelSize("components", size)}
+                  reset={defaultPanelSizes.components}
+                  className="section-resizer"
+                />
+              </section>
               {mode === "diff" && diff?.files && (
-                <>
+                <section
+                  className="sidebar-pane"
+                  style={{ height: panelSizes.files }}
+                >
                   <div className="sidebar-section-label">CHANGED FILES</div>
                   <div className="changed-file-list">
                     {diff.files.map((f) => (
@@ -1034,54 +1078,88 @@ export function App() {
                       </button>
                     ))}
                   </div>
-                </>
-              )}
-              <div className="sidebar-section-label">RELATIONSHIPS</div>
-              <div className="relationship-filters">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={view.showDependencies}
-                    onChange={(e) =>
-                      set({ showDependencies: e.target.checked })
+                  <ResizeHandle
+                    label="Resize changed files section"
+                    axis="y"
+                    value={panelSizes.files}
+                    min={84}
+                    max={() =>
+                      Math.max(
+                        120,
+                        (workspaceBody.current?.clientHeight ?? 700) - 180,
+                      )
                     }
+                    onChange={(size) => setPanelSize("files", size)}
+                    reset={defaultPanelSizes.files}
+                    className="section-resizer"
                   />
-                  Show surrounding dependencies
-                </label>
-                {edgeOptions.map((kind) => (
-                  <label key={kind}>
+                </section>
+              )}
+              <section
+                className="sidebar-pane"
+                style={{ height: panelSizes.relationships }}
+              >
+                <div className="sidebar-section-label">RELATIONSHIPS</div>
+                <div className="relationship-filters">
+                  <label>
                     <input
                       type="checkbox"
-                      checked={view.kinds.includes(kind)}
+                      checked={view.showDependencies}
                       onChange={(e) =>
-                        set({
-                          kinds: e.target.checked
-                            ? [...view.kinds, kind]
-                            : view.kinds.filter((k) => k !== kind),
-                        })
+                        set({ showDependencies: e.target.checked })
                       }
                     />
-                    <i
-                      style={{
-                        background:
-                          kind === "calls"
-                            ? "#81b8a1"
-                            : kind === "imports"
-                              ? "#647b86"
-                              : "#c6a36e",
-                      }}
-                    />
-                    {kind}
+                    Show surrounding dependencies
                   </label>
-                ))}
-              </div>
+                  {edgeOptions.map((kind) => (
+                    <label key={kind}>
+                      <input
+                        type="checkbox"
+                        checked={view.kinds.includes(kind)}
+                        onChange={(e) =>
+                          set({
+                            kinds: e.target.checked
+                              ? [...view.kinds, kind]
+                              : view.kinds.filter((k) => k !== kind),
+                          })
+                        }
+                      />
+                      <i
+                        style={{
+                          background:
+                            kind === "calls"
+                              ? "#81b8a1"
+                              : kind === "imports"
+                                ? "#647b86"
+                                : "#c6a36e",
+                        }}
+                      />
+                      {kind}
+                    </label>
+                  ))}
+                </div>
+                <ResizeHandle
+                  label="Resize relationships section"
+                  axis="y"
+                  value={panelSizes.relationships}
+                  min={84}
+                  max={() =>
+                    Math.max(
+                      120,
+                      (workspaceBody.current?.clientHeight ?? 700) - 180,
+                    )
+                  }
+                  onChange={(size) => setPanelSize("relationships", size)}
+                  reset={defaultPanelSizes.relationships}
+                  className="section-resizer"
+                />
+              </section>
               <div className="spacer" />
               <div className="sidebar-footer">
                 <span className="status-dot green" />
                 Source is the source of truth
                 <small>
-                  {Object.keys(workspace.graph.nodes).length} entities ·
-                  revision {workspace.graph.revision}
+                  {Object.keys(workspace.graph.nodes).length} components
                 </small>
               </div>
             </aside>
@@ -1153,9 +1231,19 @@ export function App() {
                   <span>
                     {Object.keys(diff.edges).length} relationship changes
                   </span>
-                  {diff.warnings.map((w) => (
-                    <p key={w}>{w}</p>
-                  ))}
+                  {!!diff.warnings.length && (
+                    <details className="analysis-notes">
+                      <summary>{diff.warnings.length} analysis notes</summary>
+                      <p>
+                        Some source or dependency information could not be
+                        resolved. Changes are still shown, but the map may miss
+                        relationships or removals.
+                      </p>
+                      {diff.warnings.map((w) => (
+                        <p key={w}>{w}</p>
+                      ))}
+                    </details>
+                  )}
                 </section>
               )}
               {sourceOpen && (node?.sources.length || selectedFile) ? (
@@ -1914,26 +2002,6 @@ export function App() {
           )}
         </Modal>
       )}
-      {shareLink && (
-        <Modal
-          title="Link to this view"
-          onClose={() => setShareLink(undefined)}
-        >
-          <label>
-            Workspace link
-            <input
-              aria-label="Workspace link"
-              value={shareLink}
-              readOnly
-              onFocus={(event) => event.target.select()}
-            />
-          </label>
-          <p className="muted">
-            Open this link in another browser on this machine while Stratum is
-            running.
-          </p>
-        </Modal>
-      )}
       {branchDialog && (
         <Modal
           title="Switch checkout"
@@ -2017,37 +2085,103 @@ export function App() {
           title="Compare Git states"
           onClose={() => setCompareDialog(false)}
         >
-          <label>
-            Before
+          {commitsLoading && (
+            <p role="status">
+              <LoadingText>Loading commits</LoadingText>
+            </p>
+          )}
+          {commitError && (
+            <p role="alert">
+              Could not load commits: {commitError}. You can still enter a ref
+              below.
+            </p>
+          )}
+          {(["Before", "After"] as const).map((label) => {
+            const value = label === "Before" ? beforeRef : afterRef;
+            const update = label === "Before" ? setBeforeRef : setAfterRef;
+            const known = [
+              "HEAD",
+              "WORKTREE",
+              ...(branchState?.reviewRefs ?? []),
+              ...commits.map((c) => c.hash),
+            ].includes(value);
+            return (
+              <label key={label}>
+                {label}
+                <select
+                  aria-label={`${label} Git state`}
+                  value={value}
+                  onChange={(e) => update(e.target.value)}
+                >
+                  <optgroup label="Current checkout">
+                    <option value="HEAD">
+                      Latest checked-out commit (HEAD)
+                    </option>
+                    <option value="WORKTREE">
+                      Local files, including uncommitted edits
+                    </option>
+                  </optgroup>
+                  <optgroup label="Branches">
+                    {branchState?.reviewRefs.map((ref) => (
+                      <option key={ref} value={ref}>
+                        {ref}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Recent commits (all branches)">
+                    {commits.map((c) => (
+                      <option key={c.hash} value={c.hash} title={c.subject}>
+                        {c.date} ·{" "}
+                        {c.subject.length > 95
+                          ? c.subject.slice(0, 92) + "…"
+                          : c.subject}{" "}
+                        · {shortRef(c.hash)}
+                      </option>
+                    ))}
+                  </optgroup>
+                  {!known && (
+                    <option value={value}>
+                      {shortRef(value)} (selected ref)
+                    </option>
+                  )}
+                </select>
+              </label>
+            );
+          })}
+          <label className="advanced-refs">
             <input
-              aria-label="Before ref"
-              list="review-git-refs"
-              value={beforeRef}
-              onChange={(e) => setBeforeRef(e.target.value)}
-              placeholder="HEAD or branch/commit"
-            />
+              type="checkbox"
+              checked={advancedRefs || !!commitError}
+              onChange={(e) => {
+                setAdvancedRefs(e.target.checked);
+                if (!e.target.checked) setCommitError("");
+              }}
+            />{" "}
+            Enter a branch, tag or commit manually
           </label>
-          <label>
-            After
-            <input
-              aria-label="After ref"
-              list="review-git-refs"
-              value={afterRef}
-              onChange={(e) => setAfterRef(e.target.value)}
-              placeholder="WORKTREE or branch/commit"
-            />
-          </label>
-          <datalist id="review-git-refs">
-            <option value="HEAD" />
-            <option value="WORKTREE" />
-            {branchState?.reviewRefs.map((ref) => (
-              <option key={ref} value={ref} />
-            ))}
-          </datalist>
+          {(advancedRefs || !!commitError) && (
+            <>
+              <label>
+                Before ref
+                <input
+                  aria-label="Before ref"
+                  value={beforeRef}
+                  onChange={(e) => setBeforeRef(e.target.value)}
+                />
+              </label>
+              <label>
+                After ref
+                <input
+                  aria-label="After ref"
+                  value={afterRef}
+                  onChange={(e) => setAfterRef(e.target.value)}
+                />
+              </label>
+            </>
+          )}
           <p className="muted">
-            Compare exact endpoints without changing your checkout. Choose
-            branches, commit hashes, or WORKTREE for staged, unstaged and
-            untracked files.
+            Pick branches or recent commits by date and message. Compares exact
+            endpoints without changing your checkout.
           </p>
           <button
             className="small-button"

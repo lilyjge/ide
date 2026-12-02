@@ -256,6 +256,42 @@ export class Workspace {
     this.emit("workspace", null);
     return { state: this.publicState()! };
   }
+  async commits(selected: string[] = []) {
+    const { root } = this.require();
+    const history = await maybeGit(root, [
+      "log",
+      "--all",
+      "--max-count=100",
+      "--date=short",
+      "--format=%H%x00%ad%x00%s",
+      "HEAD",
+    ]);
+    const selectedCommits = await Promise.all(
+      selected
+        .filter((ref) => /^[a-f0-9]{7,40}$/i.test(ref))
+        .slice(0, 2)
+        .map((ref) =>
+          maybeGit(root, [
+            "show",
+            "--no-patch",
+            "--date=short",
+            "--format=%H%x00%ad%x00%s",
+            ref,
+          ]),
+        ),
+    );
+    const entries = [...selectedCommits, history]
+      .join("\n")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const [hash, date, ...subject] = line.split("\0");
+        return { hash, date, subject: subject.join(" ") };
+      });
+    return [
+      ...new Map(entries.map((commit) => [commit.hash, commit])).values(),
+    ];
+  }
   async branches() {
     const { root } = this.require();
     const [refs, current, head, status, reviewRefs] = await Promise.all([
