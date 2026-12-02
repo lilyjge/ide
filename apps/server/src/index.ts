@@ -18,7 +18,11 @@ import {
   TaskRequestSchema,
   AnchorSchema,
 } from "../../../packages/core/src/schemas.ts";
-import type { ArchitecturePatch, SourceAnchor } from "@arch/core";
+import {
+  encodeDiff,
+  type ArchitecturePatch,
+  type SourceAnchor,
+} from "@arch/core";
 export async function createApp(
   options: {
     dataDir?: string;
@@ -129,7 +133,7 @@ export async function createApp(
     async () => workspace.require().graph,
   );
   app.get<{ Params: { id: string } }>("/api/tasks/:id/diff", async (req) =>
-    workspace.taskDiff(req.params.id),
+    workspace.taskDiff(req.params.id).then(encodeDiff),
   );
   app.get<{ Params: { id: string } }>("/api/nodes/:id", async (req, reply) => {
     const g = workspace.require().graph;
@@ -178,7 +182,8 @@ export async function createApp(
         }),
       },
     },
-    async (req) => workspace.compare(req.body.before, req.body.after),
+    async (req) =>
+      encodeDiff(await workspace.compare(req.body.before, req.body.after)),
   );
   app.put<{ Body: ArchitecturePatch }>(
     "/api/patch",

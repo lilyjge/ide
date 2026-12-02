@@ -245,6 +245,75 @@ export function undocumented() {}
     ).toBe(true);
     analyzer.dispose();
   });
+  it("reuses and disposes analysis across commits with linked dependency paths", async () => {
+    const { repo, store } = await fixture();
+    await fs.writeFile(
+      path.join(repo, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          module: "ESNext",
+          moduleResolution: "Bundler",
+          types: [],
+          allowImportingTsExtensions: true,
+          noEmit: true,
+        },
+        include: ["**/*.ts"],
+        exclude: ["**/*.test.ts", "node_modules"],
+      }),
+    );
+    const dependency = path.join(repo, "packages/dependency");
+    await fs.mkdir(dependency, { recursive: true });
+    await fs.writeFile(
+      path.join(dependency, "package.json"),
+      JSON.stringify({
+        name: "dependency",
+        version: "1.0.0",
+        types: "index.ts",
+      }),
+    );
+    await fs.writeFile(
+      path.join(dependency, "index.ts"),
+      "export interface Value { text: string }",
+    );
+    await fs.mkdir(path.join(repo, "node_modules"), { recursive: true });
+    await fs.symlink(dependency, path.join(repo, "node_modules/dependency"));
+    await fs.symlink(dependency, path.join(repo, "node_modules/alias"));
+    await fs.writeFile(
+      path.join(repo, "src/linked.ts"),
+      'import type { Value as A } from "dependency"; import type { Value as B } from "alias"; import type { Value as C } from "../packages/dependency/index.ts"; export function linked(value: A): B & C { return value; }',
+    );
+    const analyzer = new TypeScriptAnalyzer();
+    try {
+      const current = await store.capture(repo, "tsconfig.json");
+      const first = analyzer.analyze(repo, current, "linked");
+      expect(first.diagnostics).toEqual([]);
+      const imported = Object.values(first.edges).filter(
+        (edge) =>
+          edge.kind === "imports" &&
+          ["dependency", "alias"].includes(edge.expression ?? ""),
+      );
+      expect(imported.length).toBeGreaterThan(0);
+      for (const edge of imported)
+        expect(first.nodes[edge.to ?? ""]?.sources[0]?.path).toBe(
+          "packages/dependency/index.ts",
+        );
+      expect(Object.values(first.nodes).some((n) => n.name === "linked")).toBe(
+        true,
+      );
+      const historical = await store.commit(repo, "HEAD", "tsconfig.json");
+      const before = analyzer.analyze(repo, historical, "linked");
+      expect(Object.values(before.nodes).some((n) => n.name === "linked")).toBe(
+        false,
+      );
+      const after = analyzer.analyze(repo, current, "linked");
+      expect(after.diagnostics).toEqual([]);
+      expect(Object.values(after.nodes).some((n) => n.name === "linked")).toBe(
+        true,
+      );
+    } finally {
+      analyzer.dispose();
+    }
+  });
   it("projects bounded subgraphs, retains typed aggregation, and reconciles actual declarations", async () => {
     const { repo, store } = await fixture();
     const before = analyzeSnapshot(

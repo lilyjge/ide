@@ -22,6 +22,8 @@ npm start
 
 `ARCH_PORT` changes the port. `ARCH_DATA_DIR` changes the persistence directory; the default is `~/.local/share/stratum`. The frontend and Monaco resources are served locally.
 
+The analysis worker has an 8192 MiB heap budget for large repositories; memory is allocated as needed. Set `ARCH_ANALYSIS_HEAP_MB` to adjust it. If the worker exceeds its budget, the error explains how to increase it and the next analysis request starts a new worker.
+
 ## Workflow
 
 1. Open an app directory directly, or open a monorepo and choose its TypeScript configuration. The selected app is the initial map scope. Dependencies stay hidden until **Show surrounding dependencies** is enabled.
@@ -73,6 +75,8 @@ Actual graph data, canvas projection, proposals, and diff presentation are disti
 Snapshots use SHA-256 content-addressed blobs and versioned manifests outside the source repository. Historical files are read with `git cat-file --batch`; comparisons never check out another commit or modify the index. Source anchors resolve to the recorded file/hash and UTF-16 offsets. The analyzer reuses Language Service programs but initially extracts the complete selected project on each debounced update. Superseded results are discarded.
 
 The local API supplies `/api/state`, `/api/graph`, `/api/nodes/:encodedId`, `/api/source`, `/api/compare`, `/api/patch`, `/api/tasks`, `/api/followups`, `/api/cancel`, and `/api/events`. Call `/api/bootstrap` from the same origin to establish the HttpOnly session cookie and obtain the request token; mutations require `x-arch-token`. Clients reload authoritative state after an SSE replay gap. Shared schemas live in `packages/core/src/schemas.ts`.
+
+Comparison and task-diff HTTP responses use the versioned `stratum.diff/1` transfer format. `decodeDiff` from `@arch/core` restores the complete `GraphDiff`, including its merged graph and historical source anchors. This avoids sending a third copy of the graph and repeating file metadata on every relationship.
 
 ## Verify
 

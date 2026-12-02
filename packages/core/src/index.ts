@@ -780,3 +780,5 @@ export function compareSourceFiles(
       };
     });
 }
+
+export { encodeDiff, decodeDiff, type DiffTransfer } from "./transport.ts";

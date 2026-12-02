@@ -76,3 +76,79 @@ it("requires local origin, session and request token; validates operation shapes
     await fs.rm(data, { recursive: true, force: true });
   }
 });
+
+it("serves compact comparisons that restore browsable historical and working source", async () => {
+  const { git } = await import("../../apps/server/src/repository.ts");
+  const { decodeDiff } = await import("@arch/core");
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "stratum-compare-api-"),
+  );
+  const repo = path.join(directory, "repo");
+  await fs.cp(path.resolve("fixtures/retrieval"), repo, { recursive: true });
+  await git(repo, ["init"]);
+  await git(repo, ["add", "."]);
+  await git(repo, [
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@local",
+    "commit",
+    "-m",
+    "baseline",
+  ]);
+  const { app, workspace } = await createApp({
+    dataDir: path.join(directory, "data"),
+    staticFiles: false,
+    testAgent: true,
+  });
+  try {
+    await workspace.open(repo);
+    const filename = path.join(repo, "src/index.ts");
+    const original = await fs.readFile(filename, "utf8");
+    await fs.appendFile(
+      filename,
+      "\nexport function addedForReview() { return 42; }\n",
+    );
+    const bootstrap = await app.inject({
+      url: "/api/bootstrap",
+      headers: { host: "localhost" },
+    });
+    const headers = {
+      host: "localhost",
+      cookie: bootstrap.headers["set-cookie"]!.toString().split(";")[0],
+      "x-arch-token": bootstrap.json().token,
+    };
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/compare",
+      headers,
+      payload: { before: "HEAD", after: "WORKTREE" },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const transfer = response.json();
+    expect(transfer.format).toBe("stratum.diff/1");
+    expect(transfer).not.toHaveProperty("graph");
+    const diff = decodeDiff(transfer);
+    expect(
+      Object.values(diff.graph.nodes).some((n) => n.name === "addedForReview"),
+    ).toBe(true);
+    const file = diff.files!.find((f) => f.path === "src/index.ts")!;
+    const before = await app.inject({
+      method: "POST",
+      url: "/api/source",
+      headers,
+      payload: file.before,
+    });
+    const after = await app.inject({
+      method: "POST",
+      url: "/api/source",
+      headers,
+      payload: file.after,
+    });
+    expect(before.json().content).toBe(original);
+    expect(after.json().content).toContain("addedForReview");
+  } finally {
+    await app.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});

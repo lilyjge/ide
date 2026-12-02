@@ -53,7 +53,7 @@ export class TypeScriptAnalyzer {
     const profile = (phase: string) => {
       if (process.env.ARCH_PROFILE) console.error(phase, Date.now() - started);
     };
-    this.root = path.resolve(root);
+    this.root = path.resolve(ts.sys.realpath?.(root) ?? root);
     this.current = snapshot;
     const abs = (p: string) => path.resolve(this.root, p),
       rel = (p: string) => slash(path.relative(this.root, p));
@@ -189,6 +189,12 @@ export class TypeScriptAnalyzer {
                 ),
               ],
         directoryExists,
+        // Linked workspace dependencies must share one compiler document. Source
+        // reads at their canonical repository paths still come from the snapshot.
+        realpath: (filename) =>
+          external(filename)
+            ? (ts.sys.realpath?.(filename) ?? filename)
+            : filename,
         getDirectories: (dir) => {
           if (external(dir)) return ts.sys.getDirectories(dir);
           const prefixes = new Set(
